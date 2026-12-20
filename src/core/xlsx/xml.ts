@@ -275,18 +275,53 @@ export function parseSheetEntries(workbookXml: string): { name: string; sheetId:
   return out;
 }
 
+function isTagChar(c: number): boolean {
+  return c === 62 || c === 32 || c === 47 || c === 9 || c === 10 || c === 13;
+}
+
 export function extractTextRuns(inner: string): string {
-  const parts: string[] = [];
-  const re = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(inner))) parts.push(decodeXml(m[1]));
-  return parts.join('');
+  let out = '';
+  let pos = 0;
+  const n = inner.length;
+  while (pos < n) {
+    const ts = inner.indexOf('<t', pos);
+    if (ts === -1) break;
+    if (!isTagChar(inner.charCodeAt(ts + 2))) {
+      pos = ts + 2;
+      continue;
+    }
+    const gt = inner.indexOf('>', ts + 2);
+    if (gt === -1) break;
+    if (inner.charCodeAt(gt - 1) === 47) {
+      pos = gt + 1;
+      continue;
+    }
+    const te = inner.indexOf('</t>', gt + 1);
+    if (te === -1) break;
+    const raw = inner.slice(gt + 1, te);
+    out += raw.indexOf('&') !== -1 ? decodeXml(raw) : raw;
+    pos = te + 4;
+  }
+  return out;
 }
 
 export function extractSharedStrings(xml: string): string[] {
   const out: string[] = [];
-  const re = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(xml))) out.push(extractTextRuns(m[1]));
+  let pos = 0;
+  const n = xml.length;
+  while (pos < n) {
+    const si = xml.indexOf('<si', pos);
+    if (si === -1) break;
+    if (!isTagChar(xml.charCodeAt(si + 3))) {
+      pos = si + 3;
+      continue;
+    }
+    const gt = xml.indexOf('>', si + 3);
+    if (gt === -1) break;
+    const end = xml.indexOf('</si>', gt + 1);
+    if (end === -1) break;
+    out.push(xml.charCodeAt(gt - 1) === 47 ? '' : extractTextRuns(xml.slice(gt + 1, end)));
+    pos = end + 5;
+  }
   return out;
 }

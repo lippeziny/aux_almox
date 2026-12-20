@@ -1,4 +1,4 @@
-import type { ParsedWorkbook, SheetRow } from './xlsx/reader';
+import type { SheetRow } from './xlsx/reader';
 import { parseDecimal, roundTo } from './format';
 import type { ImportKind, ImportMapping } from './types';
 
@@ -6,20 +6,20 @@ type FieldKey = 'code' | 'description' | 'quantity' | 'warehouse' | 'unit' | 'pr
 
 const SYNONYMS: Record<ImportKind, Record<FieldKey, string[]>> = {
   stock: {
-    code: ['codigo', 'cod', 'cod item', 'codigo do item', 'cod material', 'codigo do material', 'sku', 'cod produto', 'codigo produto'],
-    description: ['descricao', 'desc', 'descritivo', 'descricao do material', 'descricao do produto', 'produto', 'item', 'nome'],
-    quantity: ['quantidade', 'qtd', 'qtde', 'qt', 'saldo', 'estoque', 'saldo atual', 'qtd estoque', 'quantidade em estoque', 'estoque atual', 'saldo em estoque', 'qtd disponivel'],
+    code: ['codigo', 'cod', 'cod item', 'codigo do item', 'cod material', 'codigo do material', 'sku', 'cod produto', 'codigo produto', 'item', 'n item', 'n do item', 'no do item', 'numero do item'],
+    description: ['descricao', 'desc', 'descritivo', 'descricao do material', 'descricao do item', 'descricao do produto', 'produto', 'item', 'nome'],
+    quantity: ['quantidade', 'qtd', 'qtde', 'qt', 'saldo', 'estoque', 'em estoque', 'emestoque', 'saldo atual', 'qtd estoque', 'quantidade em estoque', 'estoque atual', 'saldo em estoque', 'qtd disponivel'],
     warehouse: ['deposito', 'local', 'armazem', 'local de armazenamento', 'storage location', 'sloc', 'deposito destino'],
     unit: ['unidade', 'un', 'und', 'unid', 'unidade de medida', 'um', 'unidade medida', 'unidade basica'],
     price: ['preco', 'preco unitario', 'valor', 'valor unitario', 'preco medio', 'preco por unidade'],
   },
   sap: {
-    code: ['material', 'codigo', 'cod', 'cod material', 'codigo do material', 'sku', 'cod item'],
-    description: ['descricao', 'desc', 'descritivo', 'texto breve', 'texto breve de material', 'descricao do material', 'descricao pt', 'produto', 'nome'],
-    quantity: ['quantidade', 'qtd', 'qtde', 'saldo', 'estoque'],
+    code: ['material', 'codigo', 'cod', 'cod material', 'codigo do material', 'sku', 'cod item', 'item', 'n item', 'n do item', 'no do item', 'numero do item', 'nº do item'],
+    description: ['descricao', 'desc', 'descritivo', 'texto breve', 'texto breve de material', 'descricao do material', 'descricao do item', 'descricao pt', 'produto', 'nome'],
+    quantity: ['quantidade', 'qtd', 'qtde', 'saldo', 'estoque', 'em estoque', 'emestoque'],
     warehouse: ['deposito', 'local', 'armazem', 'centro'],
-    unit: ['unidade', 'un', 'und', 'unid', 'unidade de medida', 'unidade basica', 'um'],
-    price: ['preco', 'preco unitario', 'valor', 'valor unitario', 'preco medio', 'preco liq', 'pr unitario', 'preco por unidade'],
+    unit: ['unidade', 'un', 'und', 'unid', 'unidade de medida', 'unidade de medida de compra', 'unidade basica', 'um'],
+    price: ['preco', 'preco unitario', 'valor', 'valor unitario', 'preco medio', 'preco liq', 'pr unitario', 'preco por unidade', 'ultimo preco de compra', 'ultimo preco'],
   },
 };
 
@@ -125,12 +125,10 @@ export interface SapRow {
   unit: string;
 }
 
-export function extractStockRows(workbook: ParsedWorkbook, mapping: ImportMapping): { rows: StockRow[]; skipped: number } {
-  const sheet = workbook.sheets[mapping.sheetName];
-  if (!sheet) throw new Error(`Aba "${mapping.sheetName}" não encontrada no arquivo`);
+export function extractStockRows(sheetRows: SheetRow[], mapping: ImportMapping): { rows: StockRow[]; skipped: number } {
   const rows: StockRow[] = [];
   let skipped = 0;
-  for (const r of sheet.rows) {
+  for (const r of sheetRows) {
     if (r.rowNumber <= mapping.headerRow) continue;
     const code = cellOf(r, mapping.code);
     const description = cellOf(r, mapping.description);
@@ -158,12 +156,10 @@ export function extractStockRows(workbook: ParsedWorkbook, mapping: ImportMappin
   return { rows, skipped };
 }
 
-export function extractSapRows(workbook: ParsedWorkbook, mapping: ImportMapping): { rows: SapRow[]; skipped: number } {
-  const sheet = workbook.sheets[mapping.sheetName];
-  if (!sheet) throw new Error(`Aba "${mapping.sheetName}" não encontrada no arquivo`);
+export function extractSapRows(sheetRows: SheetRow[], mapping: ImportMapping): { rows: SapRow[]; skipped: number } {
   const rows: SapRow[] = [];
   let skipped = 0;
-  for (const r of sheet.rows) {
+  for (const r of sheetRows) {
     if (r.rowNumber <= mapping.headerRow) continue;
     const code = cellOf(r, mapping.code);
     const description = cellOf(r, mapping.description);
@@ -185,38 +181,25 @@ export function extractSapRows(workbook: ParsedWorkbook, mapping: ImportMapping)
   return { rows, skipped };
 }
 
-export function previewStockRows(workbook: ParsedWorkbook, mapping: ImportMapping, limit = 5): { rows: StockRow[]; skipped: number } {
-  const sheet = workbook.sheets[mapping.sheetName];
-  if (!sheet) return { rows: [], skipped: 0 };
-  const filtered: ParsedWorkbook = {
-    sheetNames: workbook.sheetNames,
-    sheets: {
-      [mapping.sheetName]: {
-        name: mapping.sheetName,
-        rows: sheet.rows.filter((r) => r.rowNumber <= mapping.headerRow).concat(
-          sheet.rows.filter((r) => r.rowNumber > mapping.headerRow).slice(0, Math.max(limit * 3, 15)),
-        ),
-      },
-    },
-  };
-  const res = extractStockRows(filtered, mapping);
+function sampleRowsAfterHeader(rows: SheetRow[], headerRow: number, limit: number): SheetRow[] {
+  const need = Math.max(limit * 3, 15);
+  const out: SheetRow[] = [];
+  for (const r of rows) {
+    if (r.rowNumber <= headerRow) continue;
+    out.push(r);
+    if (out.length >= need) break;
+  }
+  return out;
+}
+
+export function previewStockRows(rows: SheetRow[], mapping: ImportMapping, limit = 5): { rows: StockRow[]; skipped: number } {
+  const sample = sampleRowsAfterHeader(rows, mapping.headerRow, limit);
+  const res = extractStockRows(sample, mapping);
   return { rows: res.rows.slice(0, limit), skipped: res.skipped };
 }
 
-export function previewSapRows(workbook: ParsedWorkbook, mapping: ImportMapping, limit = 5): { rows: SapRow[]; skipped: number } {
-  const sheet = workbook.sheets[mapping.sheetName];
-  if (!sheet) return { rows: [], skipped: 0 };
-  const filtered: ParsedWorkbook = {
-    sheetNames: workbook.sheetNames,
-    sheets: {
-      [mapping.sheetName]: {
-        name: mapping.sheetName,
-        rows: sheet.rows.filter((r) => r.rowNumber <= mapping.headerRow).concat(
-          sheet.rows.filter((r) => r.rowNumber > mapping.headerRow).slice(0, Math.max(limit * 3, 15)),
-        ),
-      },
-    },
-  };
-  const res = extractSapRows(filtered, mapping);
+export function previewSapRows(rows: SheetRow[], mapping: ImportMapping, limit = 5): { rows: SapRow[]; skipped: number } {
+  const sample = sampleRowsAfterHeader(rows, mapping.headerRow, limit);
+  const res = extractSapRows(sample, mapping);
   return { rows: res.rows.slice(0, limit), skipped: res.skipped };
 }

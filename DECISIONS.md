@@ -44,3 +44,9 @@ Registro das decisões tomadas durante a construção, incluindo as opções pad
 - **APK não gerado nem instalado**: ambiente sem Android SDK/emulador/EAS. Validação feita com `tsc --noEmit`, 20 testes Node e bundle Android (`expo export --platform android --no-bytecode`, 1044 módulos, modelos `.xlsx` incluídos).
 - `expo export` com bytecode Hermes falha neste ambiente porque o binário `hermesc` recebe `SIGILL` (questão de CPU/ambiente); o bundle JS é gerado normalmente.
 - Verificação visual/toque em aparelho Android e o critério “APK instalado e usado de ponta a ponta” (T12) ficam pendentes de um ambiente com dispositivo/emulador.
+
+## Importação de arquivo grande e arquivo único (estoque + Base SAP)
+- O leitor .xlsx passou a abrir o arquivo de forma preguiçosa: ao escolher o arquivo lê apenas `workbook.xml`/relações; cada aba é descompactada e lida só quando selecionada, em blocos assíncronos com barra de progresso (evita travar a interface em arquivos grandes, como a aba BASE SAP com ~39 mil linhas).
+- O parser de células foi reescrito com varredura direta (sem regex por linha/célula), mantendo o mesmo resultado do parser anterior (validado por teste de equivalência).
+- Fluxo "Importar estoque + Base SAP": quando as duas abas estão no mesmo arquivo, o app sugere automaticamente as abas ESTOQUE e BASE SAP, mapeia as colunas pelos cabeçalhos reais e importa as duas com uma única confirmação e um único backup do estoque.
+- Sinônimos de cabeçalho ampliados para reconhecer `Item`, `Nº do item`, `EmEstoque`, `Descrição do item`, `Unidade de medida de compra` e `Último preço de compra`.

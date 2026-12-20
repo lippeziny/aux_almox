@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
@@ -16,7 +16,7 @@ import {
   type SapRow,
   type StockRow,
 } from '../core/import';
-import { parseWorkbook, type ParsedWorkbook, type SheetRow } from '../core/xlsx/reader';
+import { openWorkbook, type SheetRow, type WorkbookReader } from '../core/xlsx/reader';
 import { indexToCol } from '../core/xlsx/xml';
 import { backupStock } from '../services/operations';
 import {
@@ -28,7 +28,6 @@ import {
   LoadingView,
   ProgressBar,
   Screen,
-  SectionLabel,
 } from '../ui/components';
 import { Icon } from '../ui/icons';
 import { colors, mono, space } from '../theme';
@@ -55,11 +54,7 @@ const FIELD_DEFS: Record<ImportKind, { key: FieldKey; label: string; required: b
   ],
 };
 
-interface LoadedFile {
-  fileName: string;
-  workbook: ParsedWorkbook;
-  sheets: string[];
-}
+const KIND_TITLE: Record<ImportKind, string> = { stock: 'Estoque', sap: 'Base SAP' };
 
 function mappingCol(mapping: Partial<ImportMapping>, key: FieldKey): number | null {
   const v = (mapping as Record<string, number | null | undefined>)[key];
@@ -69,27 +64,122 @@ function mappingCol(mapping: Partial<ImportMapping>, key: FieldKey): number | nu
 function rowPreviewText(row: SheetRow): string {
   const keys = Object.keys(row.cells)
     .map(Number)
-    .sort((a, b) => a - b);
+    .sort((a, b) => a - b)
+    .slice(0, 8);
   const parts: string[] = [];
   for (const k of keys) {
     const v = (row.cells[k] ?? '').trim();
-    if (v) parts.push(v);
-    if (parts.length >= 5) break;
+    if (v) parts.push(v.length > 22 ? `${v.slice(0, 22)}…` : v);
   }
-  return parts.join(' · ') || '(linha vazia)';
+  return parts.join('  ·  ') || '(linha vazia)';
+}
+
+interface KindConfig {
+  sheetName: string;
+  headerRow: number;
+  mapping: Partial<ImportMapping>;
+}
+
+interface LoadedFile {
+  fileName: string;
+  reader: WorkbookReader;
+  sheets: string[];
+}
+
+interface BusyState {
+  title: string;
+  label: string;
+  progress: number;
+}
+
+type PreviewResult = { rows: StockRow[]; skipped: number } | { rows: SapRow[]; skipped: number };
+
+interface EvalResult {
+  full: ImportMapping;
+  blocking: string[];
+  priceWarning: boolean;
+  preview: PreviewResult | null;
+  canImport: boolean;
+}
+
+const EMPTY_CONFIG: KindConfig = { sheetName: '', headerRow: 1, mapping: {} };
+
+function normName(s: string): string {
+  return (s ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function guessSheet(kind: ImportKind, sheets: string[], taken: Set<string>): string {
+  const free = sheets.filter((s) => !taken.has(s));
+  const pool = free.length > 0 ? free : sheets;
+  const isSap = (s: string) => /sap|base/.test(normName(s));
+  const isStock = (s: string) => /estoque|stock/.test(normName(s)) && !isSap(s);
+  if (kind === 'sap') {
+    return pool.find(isSap) ?? pool.find((s) => !isStock(s)) ?? pool[0];
+  }
+  return pool.find(isStock) ?? pool.find((s) => !isSap(s)) ?? pool[0];
+}
+
+function parseSaved(raw: string | null): Partial<ImportMapping> | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ImportMapping>;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function initConfig(
+  rows: SheetRow[],
+  sheetName: string,
+  kind: ImportKind,
+  saved: Partial<ImportMapping> | null,
+): KindConfig {
+  const savedForSheet = !!saved && saved.sheetName === sheetName;
+  const maxRow = rows.reduce((m, r) => Math.max(m, r.rowNumber), 0);
+  let headerRow = 1;
+  if (savedForSheet && saved!.headerRow && saved!.headerRow >= 1 && saved!.headerRow <= Math.max(maxRow, 1)) {
+    headerRow = saved!.headerRow;
+  }
+  const headers = headerLabels(rows, headerRow);
+  if (savedForSheet && saved) {
+    return {
+      sheetName,
+      headerRow,
+      mapping: {
+        code: saved.code,
+        description: saved.description,
+        quantity: saved.quantity ?? undefined,
+        warehouse: saved.warehouse ?? undefined,
+        unit: saved.unit,
+        price: saved.price,
+      },
+    };
+  }
+  return { sheetName, headerRow, mapping: suggestMapping(headers, kind).mapping };
 }
 
 export function ImportScreen({ navigation, route }: Props) {
-  const { kind } = route.params;
+  const mode = route.params.kind;
+  const kinds = useMemo<ImportKind[]>(() => (mode === 'both' ? ['stock', 'sap'] : [mode]), [mode]);
+  const multi = kinds.length > 1;
   const { repo, fs } = useRuntime();
-  const isStock = kind === 'stock';
 
   const [loadedFile, setLoadedFile] = useState<LoadedFile | null>(null);
-  const [sheetName, setSheetName] = useState('');
-  const [headerRow, setHeaderRow] = useState(1);
-  const [mapping, setMapping] = useState<Partial<ImportMapping>>({});
+  const [configs, setConfigs] = useState<Record<ImportKind, KindConfig>>({
+    stock: EMPTY_CONFIG,
+    sap: EMPTY_CONFIG,
+  });
+  const [activeKind, setActiveKind] = useState<ImportKind>(kinds[0]);
+  const [savedByKind, setSavedByKind] = useState<Partial<Record<ImportKind, Partial<ImportMapping>>>>({});
+  const rowsCache = useRef(new Map<string, SheetRow[]>());
+  const [rowsVersion, setRowsVersion] = useState(0);
   const [existingStock, setExistingStock] = useState(0);
   const [picking, setPicking] = useState(false);
+  const [busy, setBusy] = useState<BusyState | null>(null);
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState(0);
   const [progressLabel, setProgressLabel] = useState('');
@@ -102,35 +192,28 @@ export function ImportScreen({ navigation, route }: Props) {
   }, [repo]);
   useReloadOnFocus(load);
 
-  const applySheet = useCallback(
-    (file: LoadedFile, nextSheet: string, saved: Partial<ImportMapping> | null, savedForThisSheet: boolean) => {
-      const rows = file.workbook.sheets[nextSheet]?.rows ?? [];
-      const maxRow = rows.reduce((m, r) => Math.max(m, r.rowNumber), 0);
-      let nextHeader = 1;
-      if (savedForThisSheet && saved?.headerRow && saved.headerRow >= 1 && saved.headerRow <= Math.max(maxRow, 1)) {
-        nextHeader = saved.headerRow;
-      }
-      const headers = headerLabels(rows, nextHeader);
-      if (savedForThisSheet && saved) {
-        setMapping({
-          code: saved.code,
-          description: saved.description,
-          quantity: saved.quantity ?? undefined,
-          warehouse: saved.warehouse ?? undefined,
-          unit: saved.unit,
-          price: saved.price,
-        });
-      } else {
-        setMapping(suggestMapping(headers, kind).mapping);
-      }
-      setSheetName(nextSheet);
-      setHeaderRow(nextHeader);
-    },
-    [kind],
-  );
+  const loadSheetIntoCache = async (
+    reader: WorkbookReader,
+    name: string,
+    base: number,
+    span: number,
+  ): Promise<SheetRow[]> => {
+    const cached = rowsCache.current.get(name);
+    if (cached) return cached;
+    const rows = await reader.loadSheet(name, (ratio) => {
+      setBusy({
+        title: 'Lendo planilha…',
+        label: `Lendo aba ${name}… ${Math.round(ratio * 100)}%`,
+        progress: base + span * ratio,
+      });
+    });
+    rowsCache.current.set(name, rows);
+    setRowsVersion((v) => v + 1);
+    return rows;
+  };
 
   const pickFile = async () => {
-    if (picking || importing) return;
+    if (picking || busy || importing) return;
     try {
       const res = await DocumentPicker.getDocumentAsync({
         type: '*/*',
@@ -140,155 +223,233 @@ export function ImportScreen({ navigation, route }: Props) {
       if (res.canceled || !res.assets || res.assets.length === 0) return;
       const asset = res.assets[0];
       setPicking(true);
-      await new Promise((r) => setTimeout(r, 40));
+      setBusy({ title: 'Lendo planilha…', label: 'Abrindo arquivo…', progress: 0.03 });
+      await new Promise((r) => setTimeout(r, 30));
       let bytes: Uint8Array;
       try {
         bytes = await new File(asset.uri).bytes();
       } catch {
         throw new Error('Não foi possível ler o arquivo escolhido.');
       }
-      let workbook: ParsedWorkbook;
+      let reader: WorkbookReader;
       try {
-        workbook = parseWorkbook(bytes);
+        reader = openWorkbook(bytes);
       } catch {
         throw new Error('O arquivo escolhido não é uma planilha .xlsx válida.');
       }
-      const sheets = workbook.sheetNames.filter((n) => workbook.sheets[n]);
+      const sheets = reader.sheetNames;
       if (sheets.length === 0) throw new Error('A planilha não tem abas para ler.');
-      let saved: Partial<ImportMapping> | null = null;
-      const savedRaw = await repo.getSetting(`import_mapping_${kind}`);
-      if (savedRaw) {
-        try {
-          saved = JSON.parse(savedRaw) as Partial<ImportMapping>;
-        } catch {
-          saved = null;
-        }
+
+      rowsCache.current = new Map();
+      setLoadedFile(null);
+
+      const savedMap: Partial<Record<ImportKind, Partial<ImportMapping>>> = {};
+      for (const k of kinds) {
+        savedMap[k] = parseSaved(await repo.getSetting(`import_mapping_${k}`)) ?? undefined;
       }
-      const savedSheet = saved?.sheetName && sheets.includes(saved.sheetName) ? saved.sheetName : null;
-      const nextSheet = savedSheet ?? sheets[0];
-      const file: LoadedFile = { fileName: asset.name || 'planilha.xlsx', workbook, sheets };
-      setLoadedFile(file);
-      applySheet(file, nextSheet, saved, !!savedSheet);
+      const taken = new Set<string>();
+      const chosen: Partial<Record<ImportKind, string>> = {};
+      for (const k of kinds) {
+        const savedSheet = savedMap[k]?.sheetName;
+        const next =
+          savedSheet && sheets.includes(savedSheet) && !taken.has(savedSheet)
+            ? savedSheet
+            : guessSheet(k, sheets, taken);
+        chosen[k] = next;
+        taken.add(next);
+      }
+
+      const nextConfigs: Record<ImportKind, KindConfig> = { stock: EMPTY_CONFIG, sap: EMPTY_CONFIG };
+      let index = 0;
+      for (const k of kinds) {
+        const name = chosen[k]!;
+        const base = 0.06 + (index / kinds.length) * 0.9;
+        const span = 0.9 / kinds.length;
+        setBusy({ title: 'Lendo planilha…', label: `Lendo aba ${name}… 0%`, progress: base });
+        const rows = await loadSheetIntoCache(reader, name, base, span);
+        nextConfigs[k] = initConfig(rows, name, k, savedMap[k] ?? null);
+        index++;
+      }
+
+      setSavedByKind(savedMap);
+      setConfigs(nextConfigs);
+      setActiveKind(kinds[0]);
+      setRowsVersion((v) => v + 1);
+      setLoadedFile({ fileName: asset.name || 'planilha.xlsx', reader, sheets });
     } catch (err) {
       setErrorDialog({
         title: 'Não foi possível ler a planilha',
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
+      setBusy(null);
       setPicking(false);
     }
   };
 
-  const currentRows = useMemo(() => {
-    if (!loadedFile) return [];
-    return loadedFile.workbook.sheets[sheetName]?.rows ?? [];
-  }, [loadedFile, sheetName]);
+  const changeSheet = async (kind: ImportKind, next: string) => {
+    if (!loadedFile || busy || next === configs[kind].sheetName) return;
+    try {
+      setBusy({ title: 'Lendo planilha…', label: `Lendo aba ${next}… 0%`, progress: 0.05 });
+      await new Promise((r) => setTimeout(r, 20));
+      const rows = await loadSheetIntoCache(loadedFile.reader, next, 0.05, 0.9);
+      const saved = savedByKind[kind] ?? null;
+      setConfigs((prev) => ({ ...prev, [kind]: initConfig(rows, next, kind, saved) }));
+    } catch (err) {
+      setErrorDialog({
+        title: 'Não foi possível ler a aba',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
 
-  const headers = useMemo(() => headerLabels(currentRows, headerRow), [currentRows, headerRow]);
+  const changeHeaderRow = (kind: ImportKind, rowNumber: number) => {
+    const cfg = configs[kind];
+    if (!loadedFile || busy || rowNumber === cfg.headerRow) return;
+    const rows = rowsCache.current.get(cfg.sheetName) ?? [];
+    const nextHeaders = headerLabels(rows, rowNumber);
+    setConfigs((prev) => ({
+      ...prev,
+      [kind]: { ...prev[kind], headerRow: rowNumber, mapping: suggestMapping(nextHeaders, kind).mapping },
+    }));
+  };
+
+  const setColumn = (kind: ImportKind, key: FieldKey, col: number | null) => {
+    setConfigs((prev) => ({
+      ...prev,
+      [kind]: {
+        ...prev[kind],
+        mapping: { ...prev[kind].mapping, [key]: col === null ? undefined : col },
+      },
+    }));
+  };
+
+  const toFullMapping = (cfg: KindConfig): ImportMapping => ({
+    sheetName: cfg.sheetName,
+    headerRow: cfg.headerRow,
+    code: cfg.mapping.code ?? -1,
+    description: cfg.mapping.description ?? -1,
+    quantity: cfg.mapping.quantity ?? null,
+    warehouse: cfg.mapping.warehouse ?? null,
+    unit: cfg.mapping.unit,
+    price: cfg.mapping.price,
+  });
+
+  const evaluate = (kind: ImportKind): EvalResult => {
+    const cfg = configs[kind];
+    const rows = loadedFile ? rowsCache.current.get(cfg.sheetName) ?? [] : [];
+    const full = toFullMapping(cfg);
+    const issues = loadedFile && cfg.sheetName ? mappingIssues(full, kind) : [];
+    const blocking = issues.filter((i) => !(kind === 'sap' && i.toLowerCase().includes('preço')));
+    const priceWarning = kind === 'sap' && issues.some((i) => i.toLowerCase().includes('preço'));
+    let preview: PreviewResult | null = null;
+    if (loadedFile && cfg.sheetName && blocking.length === 0) {
+      try {
+        preview = kind === 'stock' ? previewStockRows(rows, full, 5) : previewSapRows(rows, full, 5);
+      } catch {
+        preview = null;
+      }
+    }
+    const canImport = !!loadedFile && !!cfg.sheetName && blocking.length === 0 && !!preview && preview.rows.length > 0;
+    return { full, blocking, priceWarning, preview, canImport };
+  };
+
+  const activeConfig = configs[activeKind];
+  const activeRows = useMemo(() => {
+    if (!loadedFile) return [];
+    return rowsCache.current.get(configs[activeKind].sheetName) ?? [];
+  }, [loadedFile, configs, activeKind, rowsVersion]);
+  const activeHeaders = loadedFile ? headerLabels(activeRows, activeConfig.headerRow) : [];
+  const activeEval = evaluate(activeKind);
+  const allReady = !!loadedFile && kinds.every((k) => evaluate(k).canImport);
 
   const headerCandidates = useMemo(() => {
-    const first = currentRows.slice(0, 8);
-    if (!first.some((r) => r.rowNumber === headerRow)) {
-      const extra = currentRows.find((r) => r.rowNumber === headerRow);
+    const first = activeRows.slice(0, 8);
+    if (!first.some((r) => r.rowNumber === activeConfig.headerRow)) {
+      const extra = activeRows.find((r) => r.rowNumber === activeConfig.headerRow);
       if (extra) return [extra, ...first].sort((a, b) => a.rowNumber - b.rowNumber);
     }
     return first;
-  }, [currentRows, headerRow]);
-
-  const fullMapping: ImportMapping = useMemo(
-    () => ({
-      sheetName,
-      headerRow,
-      code: mapping.code ?? -1,
-      description: mapping.description ?? -1,
-      quantity: mapping.quantity ?? null,
-      warehouse: mapping.warehouse ?? null,
-      unit: mapping.unit,
-      price: mapping.price,
-    }),
-    [sheetName, headerRow, mapping],
-  );
-
-  const issues = useMemo(() => (loadedFile ? mappingIssues(fullMapping, kind) : []), [loadedFile, fullMapping, kind]);
-  const blocking = useMemo(
-    () => issues.filter((i) => !(kind === 'sap' && i.toLowerCase().includes('preço'))),
-    [issues, kind],
-  );
-  const priceWarning = kind === 'sap' && issues.some((i) => i.toLowerCase().includes('preço'));
-
-  const preview = useMemo(() => {
-    if (!loadedFile || blocking.length > 0) return null;
-    try {
-      return isStock ? previewStockRows(loadedFile.workbook, fullMapping, 5) : previewSapRows(loadedFile.workbook, fullMapping, 5);
-    } catch {
-      return null;
-    }
-  }, [loadedFile, blocking.length, isStock, fullMapping]);
-
-  const canImport = !!loadedFile && blocking.length === 0 && !!preview && preview.rows.length > 0;
-
-  const changeSheet = (next: string) => {
-    if (!loadedFile || next === sheetName) return;
-    applySheet(loadedFile, next, null, false);
-  };
-
-  const changeHeaderRow = (rowNumber: number) => {
-    if (!loadedFile || rowNumber === headerRow) return;
-    const rows = loadedFile.workbook.sheets[sheetName]?.rows ?? [];
-    const nextHeaders = headerLabels(rows, rowNumber);
-    setHeaderRow(rowNumber);
-    setMapping(suggestMapping(nextHeaders, kind).mapping);
-  };
-
-  const setColumn = (key: FieldKey, col: number | null) => {
-    setMapping((m) => ({ ...m, [key]: col === null ? undefined : col }));
-  };
+  }, [activeRows, activeConfig.headerRow]);
 
   const doImport = async () => {
     if (!loadedFile || importing) return;
     setConfirmReplace(false);
     setImporting(true);
-    setProgress(0.1);
+    setProgress(0.08);
     setProgressLabel('Preparando importação…');
     try {
       await new Promise((r) => setTimeout(r, 50));
-      const mappingJson = JSON.stringify(fullMapping);
-      setProgress(0.3);
-      setProgressLabel(isStock ? 'Lendo linhas do estoque…' : 'Lendo linhas da Base SAP…');
-      await new Promise((r) => setTimeout(r, 30));
-      if (isStock) {
-        const { rows: all, skipped } = extractStockRows(loadedFile.workbook, fullMapping);
-        if (all.length === 0) throw new Error('Nenhuma linha válida encontrada com este mapeamento.');
-        setProgress(0.55);
-        if (existingStock > 0) {
+      const evals: Partial<Record<ImportKind, EvalResult>> = {};
+      for (const k of kinds) evals[k] = evaluate(k);
+
+      let stockExtract: { rows: StockRow[]; skipped: number } | null = null;
+      let sapExtract: { rows: SapRow[]; skipped: number } | null = null;
+
+      if (kinds.includes('stock')) {
+        setProgress(0.2);
+        setProgressLabel('Lendo linhas do estoque…');
+        await new Promise((r) => setTimeout(r, 30));
+        const rows = rowsCache.current.get(configs.stock.sheetName) ?? [];
+        stockExtract = extractStockRows(rows, evals.stock!.full);
+        if (stockExtract.rows.length === 0) {
+          throw new Error('Nenhuma linha válida de estoque encontrada com este mapeamento.');
+        }
+      }
+      if (kinds.includes('sap')) {
+        setProgress(0.35);
+        setProgressLabel('Lendo linhas da Base SAP…');
+        await new Promise((r) => setTimeout(r, 30));
+        const rows = rowsCache.current.get(configs.sap.sheetName) ?? [];
+        sapExtract = extractSapRows(rows, evals.sap!.full);
+        if (sapExtract.rows.length === 0) {
+          throw new Error('Nenhuma linha válida da Base SAP encontrada com este mapeamento.');
+        }
+      }
+
+      let stockMsg = '';
+      let sapMsg = '';
+
+      if (stockExtract) {
+        const stockCount = await repo.countStockItems();
+        if (stockCount > 0) {
+          setProgress(0.5);
           setProgressLabel('Criando backup do estoque atual…');
+          await new Promise((r) => setTimeout(r, 20));
           await backupStock(repo, fs, 'reimport_stock', null);
         }
-        setProgress(0.7);
-        setProgressLabel(`Importando ${all.length} itens…`);
-        const saved = await repo.replaceStock(all, { fileName: loadedFile.fileName, mappingJson });
-        await repo.setSetting(`import_mapping_${kind}`, mappingJson);
-        setProgress(1);
-        setResult({
-          title: 'Estoque importado',
-          message:
-            `${saved.imported} itens em ${saved.warehouses} depósito(s) foram importados.` +
-            (skipped ? ` ${skipped} linha(s) ignorada(s) por falta de dados.` : ''),
-        });
+        setProgress(0.65);
+        setProgressLabel(`Importando ${stockExtract.rows.length} itens do estoque…`);
+        await new Promise((r) => setTimeout(r, 20));
+        const mappingJson = JSON.stringify(evals.stock!.full);
+        const saved = await repo.replaceStock(stockExtract.rows, { fileName: loadedFile.fileName, mappingJson });
+        await repo.setSetting('import_mapping_stock', mappingJson);
+        stockMsg =
+          `${saved.imported} itens em ${saved.warehouses} depósito(s) foram importados.` +
+          (stockExtract.skipped ? ` ${stockExtract.skipped} linha(s) ignorada(s) por falta de dados.` : '');
+      }
+
+      if (sapExtract) {
+        setProgress(0.8);
+        setProgressLabel(`Importando ${sapExtract.rows.length} itens da Base SAP…`);
+        await new Promise((r) => setTimeout(r, 20));
+        const mappingJson = JSON.stringify(evals.sap!.full);
+        const saved = await repo.replaceSap(sapExtract.rows, { fileName: loadedFile.fileName, mappingJson });
+        await repo.setSetting('import_mapping_sap', mappingJson);
+        sapMsg =
+          `${saved.imported} itens foram importados para a Base SAP.` +
+          (sapExtract.skipped ? ` ${sapExtract.skipped} linha(s) ignorada(s) por falta de dados.` : '');
+      }
+
+      setProgress(1);
+      if (stockExtract && sapExtract) {
+        setResult({ title: 'Planilhas importadas', message: `Estoque: ${stockMsg}\n\nBase SAP: ${sapMsg}` });
+      } else if (stockExtract) {
+        setResult({ title: 'Estoque importado', message: stockMsg });
       } else {
-        const { rows: all, skipped } = extractSapRows(loadedFile.workbook, fullMapping);
-        if (all.length === 0) throw new Error('Nenhuma linha válida encontrada com este mapeamento.');
-        setProgress(0.7);
-        setProgressLabel(`Importando ${all.length} itens…`);
-        const saved = await repo.replaceSap(all, { fileName: loadedFile.fileName, mappingJson });
-        await repo.setSetting(`import_mapping_${kind}`, mappingJson);
-        setProgress(1);
-        setResult({
-          title: 'Base SAP importada',
-          message:
-            `${saved.imported} itens foram importados para a Base SAP.` +
-            (skipped ? ` ${skipped} linha(s) ignorada(s) por falta de dados.` : ''),
-        });
+        setResult({ title: 'Base SAP importada', message: sapMsg });
       }
     } catch (err) {
       setErrorDialog({
@@ -301,14 +462,31 @@ export function ImportScreen({ navigation, route }: Props) {
     }
   };
 
-  const requestImport = () => {
-    if (!canImport) return;
-    if (isStock && existingStock > 0) {
-      setConfirmReplace(true);
-      return;
+  const requestImport = async () => {
+    if (!loadedFile || importing || busy || picking) return;
+    if (!kinds.every((k) => evaluate(k).canImport)) return;
+    if (kinds.includes('stock')) {
+      const count = await repo.countStockItems();
+      setExistingStock(count);
+      if (count > 0) {
+        setConfirmReplace(true);
+        return;
+      }
     }
     void doImport();
   };
+
+  if (busy) {
+    return (
+      <Screen scroll={false} contentStyle={styles.loadingWrap} testID="import-loading">
+        <LoadingView label={busy.title} />
+        <Text style={styles.progressText}>{busy.label}</Text>
+        <View style={styles.progressBar}>
+          <ProgressBar value={busy.progress} label="Não feche o app" />
+        </View>
+      </Screen>
+    );
+  }
 
   if (importing) {
     return (
@@ -322,6 +500,18 @@ export function ImportScreen({ navigation, route }: Props) {
     );
   }
 
+  const isStock = activeKind === 'stock';
+  const stepOffset = multi ? 1 : 0;
+  const headerTitle = mode === 'both' ? 'Importar planilhas' : isStock ? 'Importar estoque' : 'Importar Base SAP';
+  const headerSubtitle =
+    mode === 'both'
+      ? 'Estoque e Base SAP no mesmo arquivo'
+      : isStock
+        ? 'Planilha do estoque local por depósito'
+        : 'Planilha com código, descrição e preço dos materiais';
+  const confirmLabel =
+    mode === 'both' ? 'Importar estoque e Base SAP' : isStock ? 'Importar estoque' : 'Importar Base SAP';
+
   return (
     <>
       <Screen
@@ -329,13 +519,13 @@ export function ImportScreen({ navigation, route }: Props) {
         footer={
           loadedFile ? (
             <BigButton
-              label={isStock ? 'Importar estoque' : 'Importar Base SAP'}
+              label={confirmLabel}
               icon="check"
               rightIcon={null}
               size="large"
               variant="primary"
-              disabled={!canImport}
-              onPress={requestImport}
+              disabled={!allReady}
+              onPress={() => void requestImport()}
               testID="confirm-import"
             />
           ) : undefined
@@ -343,12 +533,8 @@ export function ImportScreen({ navigation, route }: Props) {
       >
         <Header
           eyebrow="IMPORTAÇÃO"
-          title={isStock ? 'Importar estoque' : 'Importar Base SAP'}
-          subtitle={
-            isStock
-              ? 'Planilha do estoque local por depósito'
-              : 'Planilha com código, descrição e preço dos materiais'
-          }
+          title={headerTitle}
+          subtitle={headerSubtitle}
           onBack={() => navigation.goBack()}
         />
 
@@ -357,6 +543,9 @@ export function ImportScreen({ navigation, route }: Props) {
           {loadedFile ? (
             <>
               <Text style={styles.fileName}>{loadedFile.fileName}</Text>
+              <Text style={styles.help}>
+                Aba(s): {loadedFile.sheets.join(', ')}
+              </Text>
               <BigButton
                 label="Trocar arquivo"
                 variant="secondary"
@@ -371,6 +560,9 @@ export function ImportScreen({ navigation, route }: Props) {
             <>
               <Text style={styles.help}>
                 Escolha a planilha .xlsx. Nada é enviado para a internet: tudo fica somente neste aparelho.
+                {mode === 'both'
+                  ? ' Se estoque e Base SAP estiverem em abas diferentes do mesmo arquivo, o app lê as duas.'
+                  : ''}
               </Text>
               <BigButton
                 label="Escolher planilha"
@@ -389,42 +581,107 @@ export function ImportScreen({ navigation, route }: Props) {
 
         {loadedFile ? (
           <>
+            {multi ? (
+              <Card style={styles.card}>
+                <Text style={styles.stepTitle}>2. {KIND_TITLE.stock} e {KIND_TITLE.sap}</Text>
+                <Text style={styles.help}>
+                  Confira cada parte. As duas são importadas juntas ao confirmar.
+                </Text>
+                <View style={styles.kindTabs}>
+                  {kinds.map((k) => {
+                    const ev = evaluate(k);
+                    const selected = activeKind === k;
+                    return (
+                      <Pressable
+                        key={k}
+                        onPress={() => setActiveKind(k)}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
+                        accessibilityLabel={`Configurar ${KIND_TITLE[k]}: aba ${configs[k].sheetName}`}
+                        style={({ pressed }) => [
+                          styles.kindTab,
+                          selected && styles.kindTabSelected,
+                          pressed && { opacity: 0.85 },
+                        ]}
+                      >
+                        <View style={styles.kindTabTop}>
+                          <Text style={[styles.kindTabTitle, selected && styles.kindTabTitleSelected]}>
+                            {KIND_TITLE[k]}
+                          </Text>
+                          <Icon
+                            name={ev.canImport ? 'check' : 'alert'}
+                            size={20}
+                            color={selected ? colors.white : ev.canImport ? colors.primary : colors.danger}
+                          />
+                        </View>
+                        <Text
+                          style={[styles.kindTabSub, selected && styles.kindTabSubSelected]}
+                          numberOfLines={1}
+                        >
+                          {configs[k].sheetName || 'Aba não escolhida'}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                {kinds.map((k) => {
+                  const ev = evaluate(k);
+                  if (ev.blocking.length === 0) return null;
+                  return (
+                    <Text key={k} style={styles.kindIssue}>
+                      {KIND_TITLE[k]}: {ev.blocking[0]}
+                    </Text>
+                  );
+                })}
+              </Card>
+            ) : null}
+
             <Card style={styles.card}>
-              <Text style={styles.stepTitle}>2. Aba da planilha</Text>
+              <Text style={styles.stepTitle}>
+                {2 + stepOffset}. Aba{multi ? ` do ${KIND_TITLE[activeKind]}` : ' da planilha'}
+              </Text>
               {loadedFile.sheets.length > 1 ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.chipRow}
-                >
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
                   {loadedFile.sheets.map((s) => (
-                    <Chip key={s} label={s} selected={s === sheetName} onPress={() => changeSheet(s)} />
+                    <Chip
+                      key={s}
+                      label={s}
+                      selected={s === activeConfig.sheetName}
+                      onPress={() => void changeSheet(activeKind, s)}
+                    />
                   ))}
                 </ScrollView>
               ) : (
-                <Text style={styles.selectedText}>{sheetName}</Text>
+                <Text style={styles.selectedText}>{activeConfig.sheetName}</Text>
               )}
             </Card>
 
             <Card style={styles.card}>
-              <Text style={styles.stepTitle}>3. Linha de cabeçalho</Text>
+              <Text style={styles.stepTitle}>{3 + stepOffset}. Linha de cabeçalho</Text>
               <Text style={styles.help}>Toque na linha que tem os títulos das colunas.</Text>
               <View style={styles.headerList}>
                 {headerCandidates.map((r) => {
-                  const selected = r.rowNumber === headerRow;
+                  const selected = r.rowNumber === activeConfig.headerRow;
                   return (
                     <Pressable
                       key={r.rowNumber}
-                      onPress={() => changeHeaderRow(r.rowNumber)}
+                      onPress={() => changeHeaderRow(activeKind, r.rowNumber)}
                       accessibilityRole="button"
                       accessibilityState={{ selected }}
                       accessibilityLabel={`Linha ${r.rowNumber} como cabeçalho`}
-                      style={({ pressed }) => [styles.headerRow, selected && styles.headerRowSelected, pressed && { opacity: 0.8 }]}
+                      style={({ pressed }) => [
+                        styles.headerRow,
+                        selected && styles.headerRowSelected,
+                        pressed && { opacity: 0.8 },
+                      ]}
                     >
                       <View style={[styles.rowNum, selected && styles.rowNumSelected]}>
                         <Text style={[styles.rowNumText, selected && { color: colors.white }]}>{r.rowNumber}</Text>
                       </View>
-                      <Text style={[styles.headerRowText, selected && styles.headerRowTextSelected]} numberOfLines={2}>
+                      <Text
+                        style={[styles.headerRowText, selected && styles.headerRowTextSelected]}
+                        numberOfLines={2}
+                      >
                         {rowPreviewText(r)}
                       </Text>
                       {selected ? <Icon name="check" size={22} color={colors.white} /> : null}
@@ -435,12 +692,12 @@ export function ImportScreen({ navigation, route }: Props) {
             </Card>
 
             <Card style={styles.card}>
-              <Text style={styles.stepTitle}>4. Mapear colunas</Text>
+              <Text style={styles.stepTitle}>{4 + stepOffset}. Mapear colunas</Text>
               <Text style={styles.help}>
                 O app sugere pelo nome do cabeçalho. Confira e toque na coluna certa de cada campo.
               </Text>
-              {FIELD_DEFS[kind].map((f) => {
-                const col = mappingCol(mapping, f.key);
+              {FIELD_DEFS[activeKind].map((f) => {
+                const col = mappingCol(activeConfig.mapping, f.key);
                 return (
                   <View key={f.key} style={styles.fieldBlock}>
                     <View style={styles.fieldHead}>
@@ -449,22 +706,28 @@ export function ImportScreen({ navigation, route }: Props) {
                         {f.required ? <Text style={{ color: colors.danger }}> *</Text> : null}
                       </Text>
                       <Text style={[styles.fieldValue, f.required && col === null && { color: colors.danger }]}>
-                        {col === null ? 'Não mapeada' : `Coluna ${indexToCol(col)}${headers[col] ? ` — ${headers[col]}` : ''}`}
+                        {col === null ? 'Não mapeada' : `Coluna ${indexToCol(col)}${activeHeaders[col] ? ` — ${activeHeaders[col]}` : ''}`}
                       </Text>
                     </View>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
                       {!f.required ? (
-                        <Chip label="Nenhuma" selected={col === null} onPress={() => setColumn(f.key, null)} />
+                        <Chip
+                          label="Nenhuma"
+                          selected={col === null}
+                          onPress={() => setColumn(activeKind, f.key, null)}
+                        />
                       ) : null}
-                      {headers.length === 0 ? (
-                        <Text style={styles.help}>A linha escolhida está vazia. Escolha outra linha de cabeçalho.</Text>
+                      {activeHeaders.length === 0 ? (
+                        <Text style={styles.help}>
+                          A linha escolhida está vazia. Escolha outra linha de cabeçalho.
+                        </Text>
                       ) : (
-                        headers.map((h, idx) => (
+                        activeHeaders.map((h, idx) => (
                           <Chip
                             key={`${f.key}-${idx}`}
                             label={`${indexToCol(idx)}${h ? `: ${h}` : ' (sem título)'}`}
                             selected={col === idx}
-                            onPress={() => setColumn(f.key, idx)}
+                            onPress={() => setColumn(activeKind, f.key, idx)}
                             accessibilityLabel={`${f.label}: coluna ${indexToCol(idx)} ${h}`}
                           />
                         ))
@@ -476,16 +739,16 @@ export function ImportScreen({ navigation, route }: Props) {
             </Card>
 
             <Card style={styles.card}>
-              <Text style={styles.stepTitle}>5. Prévia</Text>
-              {blocking.length > 0 ? (
+              <Text style={styles.stepTitle}>{5 + stepOffset}. Prévia</Text>
+              {activeEval.blocking.length > 0 ? (
                 <View style={styles.issueBox} accessibilityLiveRegion="polite">
-                  {blocking.map((msg) => (
+                  {activeEval.blocking.map((msg) => (
                     <Text key={msg} style={styles.issueText}>
                       {msg}
                     </Text>
                   ))}
                 </View>
-              ) : priceWarning ? (
+              ) : activeEval.priceWarning ? (
                 <View style={[styles.issueBox, styles.warnBox]}>
                   <Text style={[styles.issueText, { color: colors.accentInk }]}>
                     Preço não mapeado: o romaneio vai pedir o preço unitário na mão para itens sem preço.
@@ -493,11 +756,13 @@ export function ImportScreen({ navigation, route }: Props) {
                 </View>
               ) : null}
 
-              {preview && preview.rows.length > 0 ? (
+              {activeEval.preview && activeEval.preview.rows.length > 0 ? (
                 <>
-                  <Text style={styles.help}>Primeiras {preview.rows.length} linha(s) que serão importadas:</Text>
+                  <Text style={styles.help}>
+                    Primeiras {activeEval.preview.rows.length} linha(s) que serão importadas:
+                  </Text>
                   {isStock
-                    ? (preview.rows as StockRow[]).map((r, i) => (
+                    ? (activeEval.preview.rows as StockRow[]).map((r, i) => (
                         <View key={`${r.code}-${r.warehouseName}-${i}`} style={styles.previewRow}>
                           <Text style={styles.previewCode}>{r.code}</Text>
                           <Text style={styles.previewDesc}>{r.description}</Text>
@@ -506,7 +771,7 @@ export function ImportScreen({ navigation, route }: Props) {
                           </Text>
                         </View>
                       ))
-                    : (preview.rows as SapRow[]).map((r, i) => (
+                    : (activeEval.preview.rows as SapRow[]).map((r, i) => (
                         <View key={`${r.code}-${i}`} style={styles.previewRow}>
                           <Text style={styles.previewCode}>{r.code}</Text>
                           <Text style={styles.previewDesc}>{r.description}</Text>
@@ -516,16 +781,18 @@ export function ImportScreen({ navigation, route }: Props) {
                           </Text>
                         </View>
                       ))}
-                  {preview.skipped > 0 ? (
+                  {activeEval.preview.skipped > 0 ? (
                     <Text style={styles.skippedNote}>
-                      Linhas sem código, descrição, quantidade ou depósito são ignoradas automaticamente.
+                      {isStock
+                        ? 'Linhas sem código, descrição, quantidade ou depósito são ignoradas automaticamente.'
+                        : 'Linhas sem código ou descrição são ignoradas automaticamente.'}
                     </Text>
                   ) : null}
                   <Text style={styles.totalNote}>
                     Linhas vazias são ignoradas. O código é sempre lido como texto (zeros à esquerda preservados).
                   </Text>
                 </>
-              ) : blocking.length === 0 ? (
+              ) : activeEval.blocking.length === 0 ? (
                 <Text style={styles.help}>
                   Nenhuma linha válida encontrada com este mapeamento. Confira a linha de cabeçalho e as colunas.
                 </Text>
@@ -539,8 +806,9 @@ export function ImportScreen({ navigation, route }: Props) {
         visible={confirmReplace}
         title="Substituir o estoque atual?"
         message={
-          `A planilha vai substituir todo o estoque atual (${existingStock} itens). ` +
-          'Um backup do estoque é criado antes. O histórico de operações não é alterado.'
+          multi
+            ? `A planilha vai substituir todo o estoque atual (${existingStock} itens) e recarregar a Base SAP. Um backup do estoque é criado antes. O histórico de operações não é alterado.`
+            : `A planilha vai substituir todo o estoque atual (${existingStock} itens). Um backup do estoque é criado antes. O histórico de operações não é alterado.`
         }
         icon="alert"
         confirmLabel="Substituir estoque"
@@ -587,6 +855,24 @@ const styles = StyleSheet.create({
   mt: { marginTop: space.md },
   selectedText: { fontSize: 20, color: colors.ink, fontWeight: '700', marginTop: space.xs },
   chipRow: { gap: space.sm, paddingVertical: space.xs, paddingRight: space.sm },
+  kindTabs: { flexDirection: 'row', gap: space.sm, marginTop: space.sm },
+  kindTab: {
+    flex: 1,
+    minHeight: 64,
+    borderWidth: 2,
+    borderColor: colors.ink,
+    borderRadius: 14,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+    justifyContent: 'center',
+  },
+  kindTabSelected: { backgroundColor: colors.ink },
+  kindTabTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.xs },
+  kindTabTitle: { fontSize: 20, fontWeight: '800', color: colors.ink },
+  kindTabTitleSelected: { color: colors.white },
+  kindTabSub: { fontSize: 18, color: colors.muted, marginTop: 2 },
+  kindTabSubSelected: { color: colors.white },
+  kindIssue: { fontSize: 18, color: colors.danger, fontWeight: '700', marginTop: space.sm, lineHeight: 25 },
   headerList: { gap: space.sm, marginTop: space.sm },
   headerRow: {
     flexDirection: 'row',

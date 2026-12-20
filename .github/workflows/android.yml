@@ -21,10 +21,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Node 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -35,8 +35,19 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Conferir Android SDK (já vem no runner)
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          fi
+          echo "sdkmanager=$SDKMANAGER"
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          fi
+          ls "$ANDROID_HOME"
 
       - name: Instalar dependências
         run: npm ci
@@ -44,7 +55,7 @@ jobs:
       - name: Verificar tipos e testes
         run: |
           npx tsc --noEmit
-          npx tsx --test tests/spike.test.ts tests/db.test.ts tests/services.test.ts
+          npx tsx --test tests/spike.test.ts tests/db.test.ts tests/services.test.ts tests/import.test.ts
 
       - name: Gerar projeto Android
         run: npx expo prebuild --platform android --clean --no-install

@@ -50,6 +50,20 @@ export function SettingsScreen({ navigation }: Props) {
         <>
           <SectionLabel>Planilhas</SectionLabel>
           <Card style={styles.card}>
+            <Text style={styles.cardTitle}>Estoque + Base SAP no mesmo arquivo</Text>
+            <Text style={styles.logEmpty}>
+              Se as duas abas estão na mesma planilha, escolha o arquivo uma vez e confira cada aba.
+            </Text>
+            <BigButton
+              label="Importar estoque + Base SAP"
+              variant="primary"
+              icon="upload"
+              onPress={() => navigation.navigate('Import', { kind: 'both' })}
+              style={styles.cardBtn}
+              testID="import-both"
+            />
+          </Card>
+          <Card style={styles.card}>
             <Text style={styles.cardTitle}>Estoque local</Text>
             {stockLog ? (
               <Text style={styles.logText}>
@@ -62,7 +76,7 @@ export function SettingsScreen({ navigation }: Props) {
             )}
             <BigButton
               label="Importar estoque"
-              variant="primary"
+              variant="dark"
               icon="upload"
               onPress={() => navigation.navigate('Import', { kind: 'stock' })}
               style={styles.cardBtn}
@@ -82,7 +96,7 @@ export function SettingsScreen({ navigation }: Props) {
             )}
             <BigButton
               label="Importar Base SAP"
-              variant="dark"
+              variant="secondary"
               icon="upload"
               onPress={() => navigation.navigate('Import', { kind: 'sap' })}
               style={styles.cardBtn}
