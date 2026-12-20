@@ -1,0 +1,340 @@
+import { buildFileName, pad2, roundTo } from '../core/format';
+import { normalizeText } from '../core/text';
+import { planApply, planRevert, toStockChanges, type PlannedSet } from '../core/stock';
+import { nameFields, validateForFinalize } from '../core/validation';
+import {
+  generateManifest,
+  generateRequisition,
+  type ManifestData,
+  type RequisitionData,
+} from '../core/xlsx/templates';
+import type { Repo } from '../db/repo';
+import type { SqlDb } from '../db/sql';
+import type {
+  Operation,
+  OperationSignatures,
+  SignatureKey,
+  StockEffect,
+  StockEntry,
+  TemplateKind,
+} from '../core/types';
+import {
+  backupStamp,
+  docBackupPath,
+  generatedPath,
+  signaturePath,
+  uniqueSuffix,
+  type FileStore,
+} from './fileStore';
+
+export class ValidationError extends Error {
+  readonly errors: string[];
+  constructor(errors: string[]) {
+    super(errors.join('\n'));
+    this.name = 'ValidationError';
+    this.errors = errors;
+  }
+}
+
+const MAX_BACKUPS = 20;
+
+async function applySet(tx: SqlDb, s: PlannedSet): Promise<void> {
+  if (s.remove) {
+    await tx.run('DELETE FROM stock_item WHERE code = ? AND warehouse_id = ?', [s.code, s.warehouseId]);
+    return;
+  }
+  if (s.existedBefore) {
+    await tx.run('UPDATE stock_item SET quantity = ? WHERE code = ? AND warehouse_id = ?', [s.after, s.code, s.warehouseId]);
+  } else {
+    const desc = s.description ?? s.code;
+    await tx.run(
+      `INSERT INTO stock_item (code, description, description_norm, quantity, unit, warehouse_id)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(code, warehouse_id) DO UPDATE SET quantity = excluded.quantity`,
+      [s.code, desc, normalizeText(desc), s.after, s.unit ?? '', s.warehouseId],
+    );
+  }
+}
+
+export async function backupStock(
+  repo: Repo,
+  fs: FileStore,
+  reason: string,
+  operationId: number | null,
+  now: Date = new Date(),
+  keep: number = MAX_BACKUPS,
+): Promise<string> {
+  const snapshot = await repo.getStockSnapshot();
+  const createdAt = now.toISOString();
+  const safeReason = reason.replace(/[^a-zA-Z0-9_]+/g, '_');
+  const path = `backups/stock_${backupStamp(now)}_${safeReason}.json`;
+  const payload = {
+    version: 1,
+    createdAt,
+    reason,
+    operationId,
+    warehouses: snapshot.warehouses.map((w) => ({ id: w.id, name: w.name, active: w.active ? 1 : 0 })),
+    items: snapshot.items.map((i) => ({
+      code: i.code,
+      description: i.description,
+      quantity: i.quantity,
+      unit: i.unit,
+      warehouse_id: i.warehouseId,
+    })),
+  };
+  await fs.write(path, JSON.stringify(payload));
+  await repo.addBackup({ createdAt, reason, operationId, filePath: path });
+  const all = await repo.listBackups();
+  for (const old of all.slice(keep)) {
+    try {
+      await fs.remove(old.filePath);
+    } catch {
+      // arquivo já ausente
+    }
+    await repo.deleteBackupRow(old.id);
+  }
+  return path;
+}
+
+export function templateKindFor(op: Pick<Operation, 'type'>): TemplateKind {
+  return op.type === 'manifest' ? 'manifest' : 'requisition';
+}
+
+async function readSignature(fs: FileStore, signatures: OperationSignatures, key: SignatureKey): Promise<Uint8Array | null> {
+  const path = signatures[key];
+  if (!path) return null;
+  try {
+    if (!(await fs.exists(path))) return null;
+    const bytes = await fs.read(path);
+    return bytes.length > 0 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number, now: Date = new Date()): Promise<{ operation: Operation; filePath: string; fileName: string; pages: number }> {
+  const op = await repo.getOperation(opId);
+  if (!op) throw new Error('Operação não encontrada.');
+  if (op.status !== 'draft') throw new Error('Só é possível finalizar uma operação em rascunho.');
+
+  let stock: StockEntry[] | undefined;
+  if (op.type !== 'manifest') {
+    stock = await repo.getStockEntries(op.items.map((i) => i.code));
+  }
+  const errors = validateForFinalize(op, stock);
+  if (errors.length > 0) throw new ValidationError(errors);
+
+  const kind = templateKindFor(op);
+  const template = await repo.getTemplate(kind);
+  if (!template) throw new Error('Modelo Excel não configurado. Abra Configurações > Modelos Excel.');
+  if (!(await fs.exists(template.filePath))) throw new Error('Arquivo do modelo Excel não encontrado. Restaure o modelo nas configurações.');
+  const templateBytes = await fs.read(template.filePath);
+
+  let bytes: Uint8Array;
+  let pages: number;
+  if (op.type === 'manifest') {
+    const [deliveredSig, receivedSig] = await Promise.all([
+      readSignature(fs, op.signatures, 'clerk'),
+      readSignature(fs, op.signatures, 'requester'),
+    ]);
+    const data: ManifestData = {
+      issueWarehouse: op.originWarehouse.trim(),
+      destinationWarehouse: op.destinationWarehouse.trim(),
+      date: op.operationDate,
+      pickupDate: op.operationDate,
+      deliveredBy: op.clerkName.trim(),
+      receivedBy: op.requesterName.trim(),
+      deliveredBySignature: deliveredSig,
+      receivedBySignature: receivedSig,
+      items: op.items.map((it) => ({
+        description: it.description,
+        quantity: roundTo(it.quantity, 3),
+        unit: it.unit,
+        unitPrice: roundTo(it.unitPrice ?? 0, 2),
+      })),
+    };
+    const doc = generateManifest(templateBytes, data);
+    bytes = doc.bytes;
+    pages = doc.pages;
+  } else {
+    const [reqSig, authSig, clerkSig] = await Promise.all([
+      readSignature(fs, op.signatures, 'requester'),
+      readSignature(fs, op.signatures, 'authorizer'),
+      readSignature(fs, op.signatures, 'clerk'),
+    ]);
+    const data: RequisitionData = {
+      date: op.operationDate,
+      requester: op.requesterName.trim(),
+      authorizer: op.authorizerName.trim(),
+      clerk: op.clerkName.trim(),
+      requesterSignature: reqSig,
+      authorizerSignature: authSig,
+      clerkSignature: clerkSig,
+      items: op.items.map((it) => ({
+        quantity: roundTo(it.quantity, 3),
+        unit: it.unit,
+        code: it.code,
+        description: it.description,
+        costCenter: it.costCenter,
+        application:
+          it.application.trim() ||
+          (op.type === 'transfer' && op.destinationWarehouse.trim()
+            ? `Transf. para ${op.destinationWarehouse.trim()}`
+            : ''),
+      })),
+    };
+    const doc = generateRequisition(templateBytes, data);
+    bytes = doc.bytes;
+    pages = doc.pages;
+  }
+
+  const baseName = buildFileName(op.type, now);
+  let fileName = baseName;
+  let attempt = 1;
+  while (await fs.exists(generatedPath(fileName))) {
+    attempt++;
+    fileName = uniqueSuffix(baseName, attempt);
+  }
+  const filePath = generatedPath(fileName);
+  await fs.write(filePath, bytes);
+  await fs.write(docBackupPath(fileName), bytes);
+
+  const timestamp = now.toISOString();
+  await repo.updateOperationFields(opId, {
+    status: 'finalized',
+    generatedFilePath: filePath,
+    finalizedAt: timestamp,
+    updatedAt: timestamp,
+  });
+  const updated = (await repo.getOperation(opId))!;
+  return { operation: updated, filePath, fileName, pages };
+}
+
+export async function confirmSentPrinted(repo: Repo, fs: FileStore, opId: number, now: Date = new Date()): Promise<Operation> {
+  const op = await repo.getOperation(opId);
+  if (!op) throw new Error('Operação não encontrada.');
+  if (op.status !== 'finalized') throw new Error('Só é possível confirmar uma operação finalizada.');
+  const timestamp = now.toISOString();
+  if (op.stockApplied) {
+    await repo.updateOperationFields(opId, { status: 'sent_printed', sentAt: timestamp, updatedAt: timestamp });
+    return (await repo.getOperation(opId))!;
+  }
+  if (op.type === 'manifest') {
+    await repo.updateOperationFields(opId, {
+      status: 'sent_printed',
+      stockApplied: true,
+      sentAt: timestamp,
+      updatedAt: timestamp,
+    });
+    return (await repo.getOperation(opId))!;
+  }
+  const stock = await repo.getStockEntries(op.items.map((i) => i.code));
+  const warehouses = await repo.listWarehouses(false);
+  const plan = planApply(op, stock, warehouses);
+  if (plan.errors.length > 0) throw new ValidationError(plan.errors);
+  if (plan.sets.length > 0) {
+    await backupStock(repo, fs, `apply_${op.type}`, opId, now);
+  }
+  const names = new Map<number, string>(warehouses.map((w) => [w.id, w.name]));
+  const changes = toStockChanges(plan.sets, names);
+  const effect: StockEffect = { appliedAt: timestamp, changes };
+  await repo.db.transaction(async (tx) => {
+    for (const s of plan.sets) await applySet(tx, s);
+    await tx.run(
+      'UPDATE operation SET status = ?, stock_applied = 1, stock_effect_json = ?, sent_at = ?, updated_at = ? WHERE id = ?',
+      ['sent_printed', JSON.stringify(effect), timestamp, timestamp, opId],
+    );
+  });
+  return (await repo.getOperation(opId))!;
+}
+
+export async function cancelOperation(
+  repo: Repo,
+  fs: FileStore,
+  opId: number,
+  revertStock: boolean,
+  now: Date = new Date(),
+): Promise<{ operation: Operation; warnings: string[] }> {
+  const op = await repo.getOperation(opId);
+  if (!op) throw new Error('Operação não encontrada.');
+  if (op.status === 'cancelled') throw new Error('Esta operação já foi cancelada.');
+  const timestamp = now.toISOString();
+  const warnings: string[] = [];
+
+  if (op.stockApplied && revertStock && op.type !== 'manifest') {
+    const codes = op.items.map((i) => i.code).concat((op.stockEffect?.changes ?? []).map((c) => c.code));
+    const stock = await repo.getStockEntries(codes);
+    const warehouses = await repo.listWarehouses(false);
+    const plan = planRevert(op, stock, warehouses);
+    if (plan.errors.length > 0) throw new ValidationError(plan.errors);
+    warnings.push(...plan.warnings);
+    if (plan.sets.length > 0) {
+      await backupStock(repo, fs, 'revert_operation', opId, now);
+    }
+    const effect: StockEffect = { ...(op.stockEffect as StockEffect), revertedAt: timestamp };
+    await repo.db.transaction(async (tx) => {
+      for (const s of plan.sets) await applySet(tx, s);
+      await tx.run(
+        'UPDATE operation SET status = ?, stock_applied = 0, stock_effect_json = ?, updated_at = ? WHERE id = ?',
+        ['cancelled', JSON.stringify(effect), timestamp, opId],
+      );
+    });
+  } else {
+    await repo.updateOperationFields(opId, { status: 'cancelled', updatedAt: timestamp });
+  }
+  return { operation: (await repo.getOperation(opId))!, warnings };
+}
+
+export async function saveOperationSignature(
+  repo: Repo,
+  fs: FileStore,
+  opId: number,
+  key: SignatureKey,
+  png: Uint8Array,
+): Promise<string> {
+  const op = await repo.getOperation(opId);
+  if (!op) throw new Error('Operação não encontrada.');
+  const path = signaturePath(opId, key);
+  await fs.write(path, png);
+  const signatures: OperationSignatures = { ...op.signatures, [key]: path };
+  await repo.updateOperationFields(opId, { signatures, updatedAt: new Date().toISOString() });
+  return path;
+}
+
+export async function removeOperationSignature(repo: Repo, fs: FileStore, opId: number, key: SignatureKey): Promise<void> {
+  const op = await repo.getOperation(opId);
+  if (!op) throw new Error('Operação não encontrada.');
+  const path = op.signatures[key];
+  const signatures: OperationSignatures = { ...op.signatures };
+  delete signatures[key];
+  await repo.updateOperationFields(opId, { signatures, updatedAt: new Date().toISOString() });
+  if (path) {
+    try {
+      await fs.remove(path);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function describeOperation(op: Operation): string {
+  if (op.type === 'manifest') {
+    return `${op.originWarehouse || '—'} → ${op.destinationWarehouse || '—'}`;
+  }
+  if (op.type === 'transfer') {
+    return `${op.originWarehouse || '—'} → ${op.destinationWarehouse || '—'}`;
+  }
+  return op.originWarehouse || 'Todos os depósitos';
+}
+
+export function signerFields(op: Pick<Operation, 'type'>) {
+  return nameFields(op.type);
+}
+
+export function backupCountLimit(): number {
+  return MAX_BACKUPS;
+}
+
+export function timeLabel(date: Date): string {
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}

@@ -1,0 +1,212 @@
+import React, { useCallback, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useRuntime } from '../services/RuntimeContext';
+import type { RootStackParamList } from '../navigation';
+import { BigButton, Card, Header, Reveal, Screen, SectionLabel, StatusBadge, TypeBadge } from '../ui/components';
+import { colors, mono, space } from '../theme';
+import { todayIso, formatDateTimeBr } from '../core/format';
+import { describeOperation } from '../services/operations';
+import type { Operation, OperationType } from '../core/types';
+import { useReloadOnFocus } from '../ui/hooks';
+import { Icon } from '../ui/icons';
+
+type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
+
+export function HomeScreen({ navigation }: Props) {
+  const { repo } = useRuntime();
+  const [drafts, setDrafts] = useState<Operation[]>([]);
+  const [stockCount, setStockCount] = useState(0);
+  const [sapCount, setSapCount] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [creating, setCreating] = useState<OperationType | null>(null);
+
+  const load = useCallback(async () => {
+    const [d, sc, sap] = await Promise.all([repo.listDrafts(), repo.countStockItems(), repo.countSapItems()]);
+    setDrafts(d);
+    setStockCount(sc);
+    setSapCount(sap);
+    setLoaded(true);
+  }, [repo]);
+  useReloadOnFocus(load);
+
+  const start = async (type: OperationType) => {
+    if (creating) return;
+    setCreating(type);
+    try {
+      const id = await repo.createOperation(type, todayIso());
+      navigation.navigate('Operation', { opId: id });
+    } finally {
+      setCreating(null);
+    }
+  };
+
+  return (
+    <Screen testID="home-screen">
+      <Header
+        eyebrow="ALMOXARIFE"
+        title="Almoxarife"
+        subtitle="Baixa, transferência e romaneio fora de estoque"
+      />
+
+      {loaded && stockCount === 0 ? (
+        <Reveal>
+          <Card tone="accent" style={styles.banner}>
+            <View style={styles.bannerHead}>
+              <Icon name="upload" size={24} color={colors.accentInk} />
+              <Text style={styles.bannerTitle}>Estoque ainda não importado</Text>
+            </View>
+            <Text style={styles.bannerText}>
+              Importe a planilha de estoque para começar a dar baixa e transferir itens.
+            </Text>
+            <BigButton
+              label="Importar estoque"
+              variant="dark"
+              icon="upload"
+              onPress={() => navigation.navigate('Import', { kind: 'stock' })}
+              style={styles.bannerBtn}
+            />
+          </Card>
+        </Reveal>
+      ) : null}
+
+      {loaded ? (
+        <Reveal delay={40}>
+          <View style={styles.counters}>
+            <View style={styles.counter}>
+              <Text style={styles.counterNum}>{stockCount}</Text>
+              <Text style={styles.counterLabel}>itens no estoque</Text>
+            </View>
+            <View style={styles.counter}>
+              <Text style={styles.counterNum}>{sapCount}</Text>
+              <Text style={styles.counterLabel}>itens na Base SAP</Text>
+            </View>
+          </View>
+        </Reveal>
+      ) : null}
+
+      {drafts.length > 0 ? (
+        <>
+          <SectionLabel right={<Text style={styles.countTag}>{drafts.length} em andamento</Text>}>
+            Rascunhos em andamento
+          </SectionLabel>
+          {drafts.map((op, index) => (
+            <Reveal key={op.id} delay={index * 45}>
+              <Card
+                onPress={() => navigation.navigate('Operation', { opId: op.id })}
+                accessibilityLabel={`Continuar rascunho de ${describeOperation(op)}`}
+                style={styles.draftCard}
+              >
+                <View style={styles.draftTop}>
+                  <TypeBadge type={op.type} />
+                  <StatusBadge status={op.status} />
+                </View>
+                <Text style={styles.draftRoute}>{describeOperation(op)}</Text>
+                <Text style={styles.draftMeta}>
+                  {op.itemCount ?? op.items.length} item(ns)
+                  {op.requesterName || op.clerkName ? ` · ${op.requesterName || op.clerkName}` : ''}
+                </Text>
+                <Text style={styles.draftTime}>Salvo em {formatDateTimeBr(op.updatedAt)}</Text>
+                <View style={styles.draftGo}>
+                  <Text style={styles.draftGoText}>Continuar</Text>
+                  <Icon name="arrow-right" size={22} color={colors.primary} />
+                </View>
+              </Card>
+            </Reveal>
+          ))}
+        </>
+      ) : null}
+
+      <SectionLabel>Nova operação</SectionLabel>
+      <Reveal delay={60}>
+        <BigButton
+          label="Nova baixa"
+          sublabel="Retirar item do estoque"
+          icon="box"
+          variant="primary"
+          loading={creating === 'withdrawal'}
+          onPress={() => start('withdrawal')}
+          style={styles.actionBtn}
+          testID="new-withdrawal"
+        />
+      </Reveal>
+      <Reveal delay={110}>
+        <BigButton
+          label="Nova transferência"
+          sublabel="Mover o saldo inteiro para outro depósito"
+          icon="transfer"
+          variant="dark"
+          loading={creating === 'transfer'}
+          onPress={() => start('transfer')}
+          style={styles.actionBtn}
+          testID="new-transfer"
+        />
+      </Reveal>
+      <Reveal delay={160}>
+        <BigButton
+          label="Novo romaneio"
+          sublabel="Material fora de estoque (Base SAP ou manual)"
+          icon="doc"
+          variant="accent"
+          loading={creating === 'manifest'}
+          onPress={() => start('manifest')}
+          style={styles.actionBtn}
+          testID="new-manifest"
+        />
+      </Reveal>
+
+      <SectionLabel>Consultar</SectionLabel>
+      <Reveal delay={200}>
+        <BigButton
+          label="Histórico"
+          sublabel="Operações, pendências e cancelamentos"
+          icon="list"
+          variant="secondary"
+          onPress={() => navigation.navigate('History')}
+          style={styles.actionBtn}
+          testID="open-history"
+        />
+      </Reveal>
+      <Reveal delay={240}>
+        <BigButton
+          label="Configurações"
+          sublabel="Importar planilhas, depósitos e modelos Excel"
+          icon="settings"
+          variant="secondary"
+          onPress={() => navigation.navigate('Settings')}
+          style={styles.actionBtn}
+          testID="open-settings"
+        />
+      </Reveal>
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  banner: { marginBottom: space.lg },
+  bannerHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginBottom: space.xs },
+  bannerTitle: { fontSize: 22, fontWeight: '800', color: colors.accentInk, flex: 1 },
+  bannerText: { fontSize: 18, color: colors.accentInk, lineHeight: 26 },
+  bannerBtn: { marginTop: space.md },
+  counters: { flexDirection: 'row', gap: space.md, marginBottom: space.sm },
+  counter: {
+    flex: 1,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: 14,
+    paddingVertical: space.md,
+    paddingHorizontal: space.lg,
+    borderWidth: 2,
+    borderColor: colors.line,
+  },
+  counterNum: { fontSize: 34, fontWeight: '900', color: colors.ink, fontFamily: mono },
+  counterLabel: { fontSize: 18, color: colors.muted },
+  countTag: { fontSize: 18, color: colors.muted, fontWeight: '700' },
+  draftCard: { marginBottom: space.md },
+  draftTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: space.sm },
+  draftRoute: { fontSize: 22, fontWeight: '800', color: colors.ink },
+  draftMeta: { fontSize: 19, color: colors.inkSoft, marginTop: space.xs },
+  draftTime: { fontSize: 18, color: colors.muted, marginTop: 2 },
+  draftGo: { flexDirection: 'row', alignItems: 'center', gap: space.xs, marginTop: space.sm },
+  draftGoText: { fontSize: 20, fontWeight: '800', color: colors.primary },
+  actionBtn: { marginBottom: space.md },
+});
