@@ -2,14 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { unzipSync } from 'fflate';
+import { unzipSync, zipSync, strToU8 } from 'fflate';
 import { createNodeDb } from './helpers/nodeDb';
 import { createMemoryFileStore, type MemoryFileStore } from './helpers/memoryStore';
 import { migrate } from '../src/db/schema';
 import { Repo } from '../src/db/repo';
 import { parseWorkbook } from '../src/core/xlsx/reader';
+import { extractStockRows } from '../src/core/import';
 import { colToIndex } from '../src/core/xlsx/xml';
 import { MANIFEST_MAPPING, REQUISITION_MAPPING } from '../src/core/xlsx/templates';
+import { operationWarnings } from '../src/core/validation';
 import { TEMPLATE_FILES, docBackupPath } from '../src/services/fileStore';
 import {
   ValidationError,
@@ -17,6 +19,7 @@ import {
   cancelOperation,
   confirmSentPrinted,
   finalizeOperation,
+  generateStockExport,
   removeOperationSignature,
   saveOperationSignature,
   signerFields,
@@ -180,24 +183,22 @@ test('T3/T7/T9 baixa: rascunho → finalizar gera Excel assinado sem mexer no es
   assert.equal((await repo.listBackups()).length, 0);
 
   const bytes = await files.read(fin.filePath);
-  const { wb, cell } = cellsOf(bytes, 'Requisição interna');
-  assert.deepEqual(wb.sheetNames, ['Requisição interna', 'Legenda']);
-  assert.equal(cell('E1'), ' DATA:  20/12/2026');
-  assert.equal(cell('A6'), '3');
-  assert.equal(cell('B6'), 'UN');
-  assert.equal(cell('C6'), '000042');
-  assert.equal(cell('D6'), 'Parafuso sextavado');
-  assert.equal(cell('A7'), '5');
-  assert.equal(cell('C7'), '000043');
-  assert.equal(cell('E7'), 'CC-10');
-  assert.equal(cell('F7'), 'Manutenção');
-  assert.equal(cell('A8'), '', 'linha 8 vazia');
-  assert.match(cell('A28'), /Nome legível:\s+Ana Solicitante/);
-  assert.match(cell('D28'), /Nome legível:\s+Bruno Autoriza/);
-  assert.match(cell('E28'), /Nome legível:\s+Carla Almoxarife/);
+  const { wb, cell } = cellsOf(bytes, 'Requisição Interna');
+  assert.deepEqual(wb.sheetNames, ['Requisição Interna']);
+  assert.match(cell('Q3'), /20\/12\/2026/);
+  assert.match(cell('T3'), /20\/12\/2026/);
+  assert.equal(cell('A5'), '3');
+  assert.equal(cell('C5'), 'UN');
+  assert.equal(cell('D5'), '000042');
+  assert.equal(cell('G5'), 'Parafuso sextavado');
+  assert.equal(cell('A6'), '5');
+  assert.equal(cell('D6'), '000043');
+  assert.equal(cell('Q6'), 'CC-10');
+  assert.equal(cell('T6'), 'Manutenção');
+  assert.equal(cell('G7'), '', 'linha 7 vazia');
   const info = archiveInfo(bytes);
-  assert.equal(info.media.length, 3, '3 imagens de assinatura');
-  assert.equal(info.anchors, 3, '3 âncoras de assinatura');
+  assert.equal(info.media.length, 4, 'logotipo + 3 imagens de assinatura');
+  assert.equal(info.anchors, 4, 'logotipo + 3 âncoras de assinatura');
 
   // não pode finalizar de novo
   await assert.rejects(() => finalizeOperation(repo, files, op.id, when), /rascunho/);
@@ -262,6 +263,11 @@ test('T3 validações: saldo insuficiente, campos obrigatórios, estoque alterad
   await assert.rejects(() => confirmSentPrinted(repo, files, grande.id), /finalizada/);
 
   const semNomes = await makeDraft(env, 'withdrawal', { originWarehouse: '' }, [stockItem(parafuso, 1)]);
+  assert.deepEqual(operationWarnings(semNomes), [
+    'Solicitante não informado.',
+    'Autorizada por sem assinatura.',
+    'Almoxarife sem assinatura.',
+  ]);
   await assert.rejects(
     () => finalizeOperation(repo, files, semNomes.id),
     isValidation((e) => {
@@ -269,9 +275,9 @@ test('T3 validações: saldo insuficiente, campos obrigatórios, estoque alterad
       return (
         !msg.includes('Adicione ao menos um item') &&
         msg.includes('Escolha o depósito de origem') &&
-        msg.includes('Solicitante') &&
-        msg.includes('Autorizada por') &&
-        msg.includes('Almoxarife')
+        !msg.includes('Solicitante') &&
+        !msg.includes('Autorizada por') &&
+        !msg.includes('Almoxarife')
       );
     }),
   );
@@ -337,12 +343,12 @@ test('T3/T7/T9 transferência interna: cria item no destino, soma no existente, 
   const fin = await finalizeOperation(repo, files, op.id, new Date(2026, 11, 21, 9, 5, 0));
   assert.equal(fin.fileName, 'transferencia_20261221_0905.xlsx');
   const bytes = await files.read(fin.filePath);
-  const { cell } = cellsOf(bytes, 'Requisição interna');
-  assert.equal(cell('D6'), 'Arruela lisa');
-  assert.equal(cell('F6'), 'Reposição oficina');
-  assert.equal(cell('D7'), 'Broca aço rápido');
-  assert.equal(cell('F7'), 'Transf. para OFICINA', 'aplicação padrão quando vazia');
-  assert.equal(archiveInfo(bytes).anchors, 0, 'sem assinaturas salvas');
+  const { cell } = cellsOf(bytes, 'Requisição Interna');
+  assert.equal(cell('G5'), 'Arruela lisa');
+  assert.equal(cell('T5'), 'Reposição oficina');
+  assert.equal(cell('G6'), 'Broca aço rápido');
+  assert.equal(cell('T6'), 'Dep. destino: OFICINA', 'aplicação padrão quando vazia');
+  assert.equal(archiveInfo(bytes).anchors, 1, 'apenas o logotipo do modelo, sem assinaturas salvas');
   assert.equal((await entry(env, '000043', 'ALMOX CENTRAL')).quantity, 25);
   assert.equal((await repo.getStockEntries(['000043'])).length, 1);
 
@@ -457,14 +463,14 @@ test('T3/T7/T9 romaneio: gera páginas e assinaturas a partir da Base SAP sem ba
 
   const fin = await finalizeOperation(repo, files, op.id, new Date(2026, 11, 22, 8, 7, 0));
   assert.equal(fin.fileName, 'romaneio_20261222_0807.xlsx');
-  assert.equal(fin.pages, 2);
+  assert.equal(fin.pages, 1);
   const bytes = await files.read(fin.filePath);
   const first = cellsOf(bytes, MANIFEST_MAPPING.sheetName);
-  assert.deepEqual(first.wb.sheetNames, ['Romaneio', 'Legenda', 'Romaneio 2']);
+  assert.deepEqual(first.wb.sheetNames, ['Romaneio', 'Legenda']);
   assert.match(first.cell('A4'), /DEPÓSITO EMISSOR:\s+ALMOX CENTRAL/);
   assert.match(first.cell('C4'), /DEPÓSITO DESTINO:\s+OBRA NORTE/);
   assert.match(first.cell('F4'), /DATA:\s+22\/12\/2026/);
-  assert.equal(first.cell('F3'), '1 de 2');
+  assert.equal(first.cell('F3'), '1 de 1');
   assert.equal(first.cell('A6'), '1');
   assert.equal(first.cell('B6'), 'Material de teste 1');
   assert.equal(first.cell('C6'), '2');
@@ -473,22 +479,17 @@ test('T3/T7/T9 romaneio: gera páginas e assinaturas a partir da Base SAP sem ba
   assert.equal(first.cell('F6'), '2.5');
   assert.equal(first.cell('A35'), '30');
   assert.equal(first.cell('B35'), 'Material de teste 30');
-  assert.equal(first.cell('F36'), '945', 'total só da página 1');
-  assert.match(first.cell('A40'), /ENTREGUE POR:\s+Carlos Entregou/);
-  assert.match(first.cell('A42'), /RETIRADOR POR:\s+Rita Retirou/);
-  assert.equal(first.cell('E41'), '22/12/2026');
-
-  const second = cellsOf(bytes, 'Romaneio 2');
-  assert.equal(second.cell('F3'), '2 de 2');
-  assert.equal(second.cell('A6'), '31', 'numeração continua na página 2');
-  assert.equal(second.cell('B6'), 'Material de teste 31');
-  assert.equal(second.cell('A7'), '32');
-  assert.equal(second.cell('B8'), '');
-  assert.equal(second.cell('F36'), '127', 'total só da página 2');
+  assert.equal(first.cell('A37'), '32');
+  assert.equal(first.cell('B37'), 'Material de teste 32');
+  assert.equal(first.cell('B38'), '');
+  assert.equal(first.cell('F38'), '1072', 'total único do romaneio');
+  assert.match(first.cell('A42'), /ENTREGUE POR:\s+Carlos Entregou/);
+  assert.match(first.cell('A44'), /RETIRADOR POR:\s+Rita Retirou/);
+  assert.equal(first.cell('E43'), '22/12/2026');
 
   const info = archiveInfo(bytes);
-  assert.equal(info.media.length, 4, 'cada página recebe suas imagens de assinatura');
-  assert.equal(info.anchors, 4, 'duas assinaturas por página');
+  assert.equal(info.media.length, 2, 'duas imagens de assinatura na página única');
+  assert.equal(info.anchors, 2, 'duas assinaturas na página única');
   assert.ok(await files.exists(docBackupPath(fin.fileName)));
 
   // confirmar romaneio não mexe no estoque nem cria backup de estoque
@@ -553,7 +554,7 @@ test('T3 assinaturas: remover e arquivo ausente não quebra a geração; backups
   await saveOperationSignature(repo, files, op.id, 'requester', SIGNATURE);
   await files.remove(`signatures/op_${op.id}_requester.png`);
   const fin = await finalizeOperation(repo, files, op.id);
-  assert.equal(archiveInfo(await files.read(fin.filePath)).anchors, 0);
+  assert.equal(archiveInfo(await files.read(fin.filePath)).anchors, 1, 'apenas o logotipo, sem assinatura');
 
   // remover assinatura salva
   const op2 = await makeDraft(env, 'withdrawal', names, [stockItem(parafuso, 1)]);
@@ -578,4 +579,155 @@ test('T3 assinaturas: remover e arquivo ausente não quebra a geração; backups
     assert.equal(await files.exists(p), true, `backup recente mantido: ${p}`);
   }
   assert.equal(backups[0].filePath, paths[22]);
+});
+
+
+function miniStockWorkbook(): Uint8Array {
+  const rows = [
+    ['Item', 'Descricao', 'Grupo', 'Un', 'Depósito', 'Filial', 'Empresa', 'CNPJ', 'CodFamilia', 'Familia', 'EmEstoque', 'Confirmado', 'Pedido', 'Medio', 'ValorTotal'],
+    ['000042', 'Parafuso sextavado', '', 'UN', 'ALMOX CENTRAL', '', '', '', '', '', '10', '', '', '', ''],
+    ['000043', 'Arruela lisa', '', 'UN', 'OFICINA', '', '', '', '', '', '25', '', '', '', ''],
+    ['000050', 'Material externo', '', 'UN', 'OUTRO', '', '', '', '', '', '7', '', '', '', ''],
+  ];
+  const cell = (v: string, r: number, c: number) => {
+    const col = colToIndex(String.fromCharCode(65 + c));
+    const ref = `${String.fromCharCode(65 + c)}${r}`;
+    return `<c r="${ref}" t="inlineStr"><is><t>${v.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</t></is></c>`;
+  };
+  const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:O${rows.length}"/><sheetData>${rows
+    .map((row, i) => `<row r="${i + 1}">${row.map((v, c) => cell(v, i + 1, c)).join('')}</row>`)
+    .join('')}</sheetData></worksheet>`;
+  const files: Record<string, Uint8Array> = {
+    '[Content_Types].xml': strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+    ),
+    '_rels/.rels': strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+    ),
+    'xl/workbook.xml': strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="ESTOQUE" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    ),
+    'xl/_rels/workbook.xml.rels': strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    ),
+    'xl/worksheets/sheet1.xml': strToU8(sheet),
+  };
+  return zipSync(files);
+}
+
+test('Fase 1.1: depósitos sob responsabilidade, centros de custo e excluir rascunho', async () => {
+  const env = await setup();
+  const { repo, fs: files } = env;
+  await repo.setWarehouseManaged(env.wh['OFICINA'], false);
+  const managed = await repo.listWarehouses(true, true);
+  assert.deepEqual(managed.map((w) => w.name), ['ALMOX CENTRAL']);
+  assert.equal((await repo.searchStock('000044')).length, 0, 'depósito não gerenciado fora da busca');
+  assert.equal((await repo.searchStock('000046')).length, 1, 'apenas a origem gerenciada');
+  assert.equal(await repo.countStockItems(), 3);
+  assert.equal(await repo.countStockItems(false), 5);
+
+  const cc = await repo.addCostCenter('Obra Norte');
+  assert.equal(cc.name, 'Obra Norte');
+  await assert.rejects(() => repo.addCostCenter('obra norte'), /Já existe/);
+  assert.deepEqual((await repo.listCostCenters()).map((c) => c.name), ['Obra Norte']);
+
+  const parafuso = await entry(env, '000042', 'ALMOX CENTRAL');
+  const draft = await makeDraft(env, 'withdrawal', { originWarehouse: 'ALMOX CENTRAL' }, [stockItem(parafuso, 1)]);
+  assert.equal(await repo.deleteDraftOperation(draft.id), true);
+  assert.equal(await repo.getOperation(draft.id), null);
+  assert.equal(await repo.deleteDraftOperation(draft.id), false);
+
+  const draft2 = await makeDraft(env, 'withdrawal', { originWarehouse: 'ALMOX CENTRAL' }, [stockItem(parafuso, 1)]);
+  await finalizeOperation(repo, files, draft2.id);
+  await assert.rejects(() => repo.deleteDraftOperation(draft2.id), /rascunho/);
+});
+
+test('Fase 1.1: transferência parcial, destino opcional, avisos e modos do solicitante', async () => {
+  const env = await setup();
+  const { repo, fs: files } = env;
+  const arruela = await entry(env, '000043', 'ALMOX CENTRAL');
+  const parcial = await makeDraft(
+    env,
+    'transfer',
+    { originWarehouse: 'ALMOX CENTRAL', destinationWarehouse: 'OFICINA', requesterMode: 'cost_center', requesterText: 'Obra Norte' },
+    [stockItem(arruela, 4, { costCenter: 'Obra Norte' })],
+  );
+  const fin = await finalizeOperation(repo, files, parcial.id, new Date(2026, 11, 21, 9, 5, 0));
+  const { cell } = cellsOf(await files.read(fin.filePath), 'Requisição Interna');
+  assert.match(cell('A21'), /Obra Norte/);
+  assert.match(cell('A22'), /Nome legível:\s+Obra Norte/);
+  assert.equal((await entry(env, '000043', 'ALMOX CENTRAL')).quantity, 25, 'finalizar não mexe no estoque');
+  await confirmSentPrinted(repo, files, parcial.id, new Date(2026, 11, 21, 10, 0, 0));
+  assert.equal((await entry(env, '000043', 'ALMOX CENTRAL')).quantity, 21);
+  assert.equal((await entry(env, '000043', 'OFICINA')).quantity, 4);
+  await cancelOperation(repo, files, parcial.id, true, new Date(2026, 11, 21, 11, 0, 0));
+  assert.equal((await entry(env, '000043', 'ALMOX CENTRAL')).quantity, 25);
+  assert.equal((await repo.getStockEntries(['000043'])).find((e) => e.warehouseId === env.wh['OFICINA']), undefined);
+
+  const fora = await makeDraft(
+    env,
+    'transfer',
+    { originWarehouse: 'ALMOX CENTRAL', requesterMode: 'text', requesterText: 'Ana' },
+    [stockItem(arruela, 5, { costCenter: 'Obra X' })],
+  );
+  const val = await makeDraft(
+    env,
+    'transfer',
+    { originWarehouse: 'ALMOX CENTRAL', requesterMode: 'signature' },
+    [stockItem(arruela, 1)],
+  );
+  assert.deepEqual(val.requesterMode, 'signature');
+  await assert.rejects(
+    () => finalizeOperation(repo, files, val.id),
+    isValidation((e) => e.errors.some((m) => m.includes('centro de custo/obra ou o depósito destino'))),
+  );
+  assert.deepEqual(operationWarnings(fora), [
+    'Autorizada por sem assinatura.',
+    'Almoxarife sem assinatura.',
+  ]);
+  await finalizeOperation(repo, files, fora.id);
+  const sentFora = await confirmSentPrinted(repo, files, fora.id);
+  assert.equal((await entry(env, '000043', 'ALMOX CENTRAL')).quantity, 20);
+  assert.equal(sentFora.stockEffect?.changes.length, 1, 'sem destino não credita outro depósito');
+  await cancelOperation(repo, files, fora.id, true);
+  assert.equal((await entry(env, '000043', 'ALMOX CENTRAL')).quantity, 25);
+});
+
+test('Fase 1.1: exporta estoque atualizado com linhas novas e preserva não gerenciados', async () => {
+  const env = await setup();
+  const { repo, fs: files } = env;
+  const ORIG = miniStockWorkbook();
+  const mapping = { sheetName: 'ESTOQUE', headerRow: 1, code: 0, description: 1, unit: 3, warehouse: 4, quantity: 10 };
+  const imported = extractStockRows(parseWorkbook(ORIG).sheets['ESTOQUE'].rows, mapping);
+  await files.write('imports/estoque_original.xlsx', ORIG);
+  await repo.replaceStock(imported.rows, {
+    fileName: 'ESTOQUE.xlsx',
+    mappingJson: JSON.stringify(mapping),
+    originalFilePath: 'imports/estoque_original.xlsx',
+    managedNames: ['ALMOX CENTRAL', 'OFICINA'],
+  });
+  const arruela = await entry(env, '000042', 'ALMOX CENTRAL');
+  const op = await makeDraft(
+    env,
+    'transfer',
+    { originWarehouse: 'ALMOX CENTRAL', destinationWarehouse: 'OFICINA', requesterMode: 'text', requesterText: 'Ana' },
+    [stockItem(arruela, 4)],
+  );
+  await finalizeOperation(repo, files, op.id);
+  await confirmSentPrinted(repo, files, op.id);
+
+  const exp = await generateStockExport(repo, files, new Date(2026, 11, 21, 12, 30));
+  assert.equal(exp.fileName, 'estoque_atualizado_20261221_1230.xlsx');
+  assert.equal(exp.filePath, `backups/estoque/${exp.fileName}`);
+  assert.ok(await files.exists(exp.filePath));
+  const out = cellsOf(exp.bytes, 'ESTOQUE');
+  assert.equal(out.wb.sheetNames.length, 1);
+  assert.equal(out.cell('A2'), '000042');
+  assert.equal(out.cell('K2'), '6', 'quantidade atualizada na linha original');
+  assert.equal(out.cell('K3'), '25');
+  assert.equal(out.cell('K4'), '7', 'depósito não gerenciado permanece intacto');
+  assert.equal(out.cell('A5'), '000042', 'nova linha para o item criado no destino');
+  assert.equal(out.cell('B5'), 'Parafuso sextavado');
+  assert.equal(out.cell('E5'), 'OFICINA');
+  assert.equal(out.cell('K5'), '4');
 });

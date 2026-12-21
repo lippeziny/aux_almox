@@ -12,6 +12,7 @@ import { BigButton, LoadingView } from './src/ui/components';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { WarehousesScreen } from './src/screens/WarehousesScreen';
+import { CostCentersScreen } from './src/screens/CostCentersScreen';
 import { TemplatesScreen } from './src/screens/TemplatesScreen';
 import { ImportScreen } from './src/screens/ImportScreen';
 import { OperationEditorScreen } from './src/screens/OperationEditorScreen';
@@ -97,6 +98,7 @@ export default function App() {
             <Stack.Screen name="Home" component={HomeScreen} />
             <Stack.Screen name="Settings" component={SettingsScreen} />
             <Stack.Screen name="Warehouses" component={WarehousesScreen} />
+            <Stack.Screen name="CostCenters" component={CostCentersScreen} />
             <Stack.Screen name="Templates" component={TemplatesScreen} />
             <Stack.Screen name="Import" component={ImportScreen} />
             <Stack.Screen name="Operation" component={OperationEditorScreen} />

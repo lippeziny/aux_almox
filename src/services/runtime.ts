@@ -45,6 +45,12 @@ export async function ensureTemplates(repo: Repo, fs: FileStore): Promise<void> 
     if (existing && (await fs.exists(existing.filePath))) continue;
     await restoreDefaultTemplate(repo, fs, kind);
   }
+  const phase = await repo.getSetting('templates_phase');
+  if (phase !== '1.1') {
+    await restoreDefaultTemplate(repo, fs, 'requisition');
+    await repo.upsertTemplate('manifest', TEMPLATE_FILES.manifest, JSON.stringify(MANIFEST_MAPPING));
+    await repo.setSetting('templates_phase', '1.1');
+  }
 }
 
 let runtimePromise: Promise<Runtime> | null = null;

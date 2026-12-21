@@ -4,7 +4,9 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useRuntime } from '../services/RuntimeContext';
 import type { RootStackParamList } from '../navigation';
 import {
+  BigButton,
   Card,
+  Dialog,
   Chip,
   DateField,
   EmptyState,
@@ -19,7 +21,7 @@ import { colors, mono, space } from '../theme';
 import { useReloadOnFocus } from '../ui/hooks';
 import { formatDateTimeBr, formatMoneyBr, isoToBr, shiftIsoDate, todayIso } from '../core/format';
 import { totalValue, displayName } from '../core/validation';
-import { describeOperation } from '../services/operations';
+import { deleteDraftOperation, describeOperation } from '../services/operations';
 import type { Operation, OperationStatus, OperationType } from '../core/types';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'History'>;
@@ -40,7 +42,7 @@ const STATUS_FILTERS: { value: OperationStatus | 'all'; label: string }[] = [
 ];
 
 export function HistoryScreen({ navigation }: Props) {
-  const { repo } = useRuntime();
+  const { repo, fs } = useRuntime();
   const [typeFilter, setTypeFilter] = useState<OperationType | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<OperationStatus | 'all'>('all');
   const [pendingOnly, setPendingOnly] = useState(false);
@@ -49,6 +51,9 @@ export function HistoryScreen({ navigation }: Props) {
   const [dateTo, setDateTo] = useState(todayIso());
   const [ops, setOps] = useState<Operation[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [deleting, setDeleting] = useState<Operation | null>(null);
+  const [busyDelete, setBusyDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const list = await repo.listOperations({
@@ -67,6 +72,20 @@ export function HistoryScreen({ navigation }: Props) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const confirmDelete = async () => {
+    if (!deleting || busyDelete) return;
+    setBusyDelete(true);
+    try {
+      await deleteDraftOperation(repo, fs, deleting.id);
+      setDeleting(null);
+      await load();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyDelete(false);
+    }
+  };
 
   return (
     <Screen testID="history-screen">
@@ -174,10 +193,43 @@ export function HistoryScreen({ navigation }: Props) {
               <Text style={styles.opMeta}>
                 {displayName(op) || 'Sem nomes preenchidos'} · atualizada em {formatDateTimeBr(op.updatedAt)}
               </Text>
+              {op.status === 'draft' ? (
+                <BigButton
+                  label="Excluir rascunho"
+                  icon="trash"
+                  rightIcon={null}
+                  variant="secondary"
+                  onPress={() => setDeleting(op)}
+                  style={{ marginTop: space.sm }}
+                  accessibilityLabel={`Excluir rascunho de ${describeOperation(op)}`}
+                />
+              ) : null}
             </Card>
           );
         })
       )}
+      <Dialog
+        visible={!!deleting}
+        title="Excluir rascunho"
+        message={`Apagar definitivamente o rascunho de ${deleting ? describeOperation(deleting) : ''}? Itens e assinaturas do rascunho serão removidos. O estoque não muda.`}
+        icon="trash"
+        confirmLabel={busyDelete ? 'Excluindo…' : 'Excluir rascunho'}
+        confirmVariant="danger"
+        cancelLabel="Manter"
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => {
+          if (!busyDelete) setDeleting(null);
+        }}
+      />
+      <Dialog
+        visible={!!deleteError}
+        title="Não foi possível excluir"
+        message={deleteError ?? ''}
+        icon="alert"
+        confirmLabel="Entendi"
+        hideCancel
+        onConfirm={() => setDeleteError(null)}
+      />
     </Screen>
   );
 }

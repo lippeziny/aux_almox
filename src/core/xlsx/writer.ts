@@ -30,24 +30,23 @@ const DRAWING_NS =
 const REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const REL_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
+function anchorXml(p: SignaturePlacement, relId: string, id: number): string {
+  const a = p.anchor;
+  const name = escapeXml(p.name || `Assinatura ${id}`);
+  return (
+    `<xdr:twoCellAnchor editAs="oneCell">` +
+    `<xdr:from><xdr:col>${a.fromCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${a.fromRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>` +
+    `<xdr:to><xdr:col>${a.toCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${a.toRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>` +
+    `<xdr:pic>` +
+    `<xdr:nvPicPr><xdr:cNvPr id="${id}" name="${name}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>` +
+    `<xdr:blipFill><a:blip r:embed="${relId}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>` +
+    `<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>` +
+    `</xdr:pic><xdr:clientData/></xdr:twoCellAnchor>`
+  );
+}
+
 export function buildDrawingXml(placements: SignaturePlacement[]): string {
-  const anchors = placements
-    .map((p, i) => {
-      const relId = `rId${i + 1}`;
-      const a = p.anchor;
-      const name = escapeXml(p.name || `Assinatura ${i + 1}`);
-      return (
-        `<xdr:twoCellAnchor editAs="oneCell">` +
-        `<xdr:from><xdr:col>${a.fromCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${a.fromRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>` +
-        `<xdr:to><xdr:col>${a.toCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${a.toRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>` +
-        `<xdr:pic>` +
-        `<xdr:nvPicPr><xdr:cNvPr id="${i + 2}" name="${name}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>` +
-        `<xdr:blipFill><a:blip r:embed="${relId}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>` +
-        `<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>` +
-        `</xdr:pic><xdr:clientData/></xdr:twoCellAnchor>`
-      );
-    })
-    .join('');
+  const anchors = placements.map((p, i) => anchorXml(p, `rId${i + 1}`, i + 2)).join('');
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<xdr:wsDr ${DRAWING_NS}>${anchors}</xdr:wsDr>`;
 }
 
@@ -95,6 +94,7 @@ export interface WorkbookSpec {
   pageCount: number;
   printArea: string;
   buildPage: (baseXml: string, page: number, pages: number) => { xml: string; placements: SignaturePlacement[] };
+  patchStyles?: (stylesXml: string) => string;
 }
 
 export function assembleWorkbook(template: Uint8Array, spec: WorkbookSpec): { bytes: Uint8Array; pages: number } {
@@ -132,7 +132,7 @@ export function assembleWorkbook(template: Uint8Array, spec: WorkbookSpec): { by
     if (m) nextSheetNum = Math.max(nextSheetNum, Number(m[1]) + 1);
     m = /^xl\/drawings\/drawing(\d+)\.xml$/.exec(k);
     if (m) nextDrawingNum = Math.max(nextDrawingNum, Number(m[1]) + 1);
-    m = /^xl\/media\/image(\d+)\.png$/i.exec(k);
+    m = /^xl\/media\/image(\d+)\.[a-z0-9]+$/i.exec(k);
     if (m) nextImageNum = Math.max(nextImageNum, Number(m[1]) + 1);
   }
 
@@ -147,6 +147,9 @@ export function assembleWorkbook(template: Uint8Array, spec: WorkbookSpec): { by
   const newWbRels: string[] = [];
   const newDefinedNames: string[] = [];
   const newOverrides: string[] = [];
+
+  const ansi = getText('xl/styles.xml');
+  if (ansi && spec.patchStyles) files['xl/styles.xml'] = enc.encode(spec.patchStyles(ansi));
 
   if (!/Extension="png"/i.test(contentTypes)) {
     const lastDefault = contentTypes.lastIndexOf('<Default ');
@@ -188,12 +191,39 @@ export function assembleWorkbook(template: Uint8Array, spec: WorkbookSpec): { by
       );
     }
 
-    if (built.placements.length > 0) {
+    const relsPath = sheetRelsPath(sheetPath);
+    const sheetRelsOriginal = getText(relsPath) ?? '';
+    const existingDrawRel = parseRelationships(sheetRelsOriginal).find((r) => /\/drawing$/.test(r.type));
+    if (existingDrawRel && page === 1) {
+      xml = addDrawingRef(xml, existingDrawRel.id);
+      if (built.placements.length > 0) {
+        const origDrawingPath = resolveTarget('xl/worksheets', existingDrawRel.target);
+        let drawingXml = getText(origDrawingPath);
+        if (drawingXml) {
+          const drawingRelsPath = sheetRelsPath(origDrawingPath);
+          let drawingRels = getText(drawingRelsPath) ?? `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="${REL_NS}"></Relationships>`;
+          let relNum = nextRelId(drawingRels);
+          const anchors: string[] = [];
+          built.placements.forEach((p, i) => {
+            const imgPath = `xl/media/image${nextImageNum++}.png`;
+            files[imgPath] = p.png;
+            const rid = `rId${relNum++}`;
+            drawingRels = drawingRels.replace(
+              '</Relationships>',
+              `<Relationship Id="${rid}" Type="${REL_TYPE}/image" Target="../media/${imgPath.split('/').pop()}"/></Relationships>`,
+            );
+            anchors.push(anchorXml(p, rid, 100 + i));
+          });
+          drawingXml = drawingXml.replace('</xdr:wsDr>', `${anchors.join('')}</xdr:wsDr>`);
+          files[origDrawingPath] = enc.encode(drawingXml);
+          files[drawingRelsPath] = enc.encode(drawingRels);
+        }
+      }
+    } else if (built.placements.length > 0) {
       const drawingNum = nextDrawingNum++;
       const drawingPath = `xl/drawings/drawing${drawingNum}.xml`;
       const drawingRelsPath = `xl/drawings/_rels/drawing${drawingNum}.xml.rels`;
-      const relsPath = sheetRelsPath(sheetPath);
-      let sheetRels = getText(relsPath) ?? `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="${REL_NS}"></Relationships>`;
+      let sheetRels = sheetRelsOriginal || `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="${REL_NS}"></Relationships>`;
       const relId = `rId${nextRelId(sheetRels)}`;
       sheetRels = sheetRels.replace(
         '</Relationships>',
@@ -203,11 +233,10 @@ export function assembleWorkbook(template: Uint8Array, spec: WorkbookSpec): { by
       xml = addDrawingRef(xml, relId);
 
       const imageTargets: string[] = [];
-      built.placements.forEach((p, i) => {
+      built.placements.forEach((p) => {
         const imgPath = `xl/media/image${nextImageNum++}.png`;
         files[imgPath] = p.png;
         imageTargets.push(`../media/${imgPath.split('/').pop()}`);
-        void i;
       });
       files[drawingPath] = enc.encode(buildDrawingXml(built.placements));
       files[drawingRelsPath] = enc.encode(buildDrawingRels(imageTargets));
@@ -253,4 +282,141 @@ export function attrOrEmpty(attrs: string, name: string): string {
 
 export function strToBytes(s: string): Uint8Array {
   return strToU8(s);
+}
+
+
+function shiftFormulaRows(formula: string, mapRow: (row: number, isRangeEnd: boolean, rangeStart?: number) => number): string {
+  const re = /(\$?[A-Z]{1,3})(\$?)(\d+):(\$?[A-Z]{1,3})(\$?)(\d+)|(\$?[A-Z]{1,3})(\$?)(\d+)/g;
+  return formula.replace(re, (m, c1, d1, r1, c2, d2, r2, c3, d3, r3) => {
+    if (r1 !== undefined) {
+      const a = Number(r1);
+      const b = Number(r2);
+      const nb = mapRow(b, true, a);
+      return `${c1}${d1}${mapRow(a, false)}:${c2}${d2}${nb}`;
+    }
+    return `${c3}${d3}${mapRow(Number(r3), false)}`;
+  });
+}
+
+function rewriteRowXml(
+  rowXml: string,
+  oldRow: number,
+  newRow: number,
+  formulaMode: 'same' | 'copy' | 'shift',
+  lastItemRow: number,
+  extra: number,
+): string {
+  let out = rowXml.replace(/^<row\b([^>]*?)(\/?)>/, (m, attrs: string, slash: string) => {
+    const a = /\br="\d+"/.test(attrs) ? attrs.replace(/\br="\d+"/, `r="${newRow}"`) : `${attrs} r="${newRow}"`;
+    return `<row${a}${slash}>`;
+  });
+  out = out.replace(/(<c\b[^>]*?\br=")([A-Z]+)\d+(")/g, `$1$2${newRow}$3`);
+  if (formulaMode !== 'same') {
+    out = out.replace(/(<f\b[^>]*>)([\s\S]*?)(<\/f>)/g, (m, a: string, f: string, b: string) => {
+      const mapped = shiftFormulaRows(f, (r, isEnd, start) => {
+        if (formulaMode === 'copy') return r + (newRow - oldRow);
+        if (isEnd && start !== undefined && r === lastItemRow && start <= lastItemRow) return lastItemRow + extra;
+        return r > lastItemRow ? r + extra : r;
+      });
+      return a + mapped + b;
+    });
+  }
+  return out;
+}
+
+function shiftRef(ref: string, extra: number, lastItemRow: number): string {
+  return ref.replace(/^([A-Z]+)(\d+)$/, (m, col: string, row: string) => {
+    const n = Number(row);
+    return `${col}${n > lastItemRow ? n + extra : n}`;
+  });
+}
+
+export function shiftRefByExtra(ref: string, extra: number, lastItemRow: number): string {
+  return shiftRef(ref, extra, lastItemRow);
+}
+
+export function expandItemRows(
+  xml: string,
+  firstItemRow: number,
+  lastItemRow: number,
+  itemCount: number,
+): { xml: string; extra: number; newLastRow: number } {
+  const capacity = lastItemRow - firstItemRow + 1;
+  const extra = Math.max(0, itemCount - capacity);
+  if (extra <= 0) return { xml, extra: 0, newLastRow: lastItemRow };
+
+  const sdOpen = xml.indexOf('<sheetData');
+  const sdStart = xml.indexOf('>', sdOpen) + 1;
+  const sdEnd = xml.indexOf('</sheetData>', sdStart);
+  if (sdOpen === -1 || sdStart <= 0 || sdEnd === -1) return { xml, extra: 0, newLastRow: lastItemRow };
+  const inner = xml.slice(sdStart, sdEnd);
+  const rowRe = /<row\b[^>]*?(?:\/>|>[\s\S]*?<\/row>)/g;
+  const rows = inner.match(rowRe) ?? [];
+  let lastRowXml = '';
+  const rebuilt: string[] = [];
+  for (const rowXml of rows) {
+    const rm = /<row\b[^>]*?\br="(\d+)"/.exec(rowXml);
+    if (!rm) {
+      rebuilt.push(rowXml);
+      continue;
+    }
+    const r = Number(rm[1]);
+    if (r < lastItemRow) {
+      rebuilt.push(rowXml);
+    } else if (r === lastItemRow) {
+      lastRowXml = rowXml;
+      rebuilt.push(rowXml);
+      for (let d = 1; d <= extra; d++) {
+        rebuilt.push(rewriteRowXml(rowXml, lastItemRow, lastItemRow + d, 'copy', lastItemRow, extra));
+      }
+    } else {
+      rebuilt.push(rewriteRowXml(rowXml, r, r + extra, 'shift', lastItemRow, extra));
+    }
+  }
+  if (!lastRowXml) return { xml, extra: 0, newLastRow: lastItemRow };
+  let out = xml.slice(0, sdStart) + rebuilt.join('') + xml.slice(sdEnd);
+
+  out = out.replace(/<dimension\b([^>]*?)\bref="([A-Z]+)(\d+):([A-Z]+)(\d+)"/, (m, pre: string, c1: string, r1: string, c2: string, r2: string) => {
+    const endRow = Number(r2) > lastItemRow ? Number(r2) + extra : Number(r2);
+    return `<dimension${pre}ref="${c1}${r1}:${c2}${endRow}"`;
+  });
+
+  const mergeMatch = /<mergeCells\b([^>]*)>([\s\S]*?)<\/mergeCells>/.exec(out);
+  if (mergeMatch) {
+    const mergeRe = /<mergeCell\b([^>]*?)\/>/g;
+    const parts: string[] = [];
+    let mm: RegExpExecArray | null;
+    while ((mm = mergeRe.exec(mergeMatch[2]))) {
+      const attrs = mm[1];
+      const ref = attrOf(attrs, 'ref');
+      if (!ref) continue;
+      const refs = ref.split(':');
+      const a = /^([A-Z]+)(\d+)$/.exec(refs[0]);
+      const b = /^([A-Z]+)(\d+)$/.exec(refs[1] ?? refs[0]);
+      if (!a || !b) {
+        parts.push(mm[0]);
+        continue;
+      }
+      const sr = Number(a[2]);
+      const er = Number(b[2]);
+      if (sr > lastItemRow) {
+        parts.push(`<mergeCell ref="${a[1]}${sr + extra}:${b[1]}${er + extra}"/>`);
+      } else if (er >= lastItemRow) {
+        if (er === lastItemRow) {
+          for (let d = 1; d <= extra; d++) {
+            parts.push(`<mergeCell ref="${a[1]}${sr + d}:${b[1]}${er + d}"/>`);
+          }
+          parts.push(mm[0]);
+        } else {
+          parts.push(`<mergeCell ref="${a[1]}${sr}:${b[1]}${er + extra}"/>`);
+        }
+      } else {
+        parts.push(mm[0]);
+      }
+    }
+    let count = Number(attrOf(mergeMatch[1], 'count') ?? Number.NaN);
+    const attrs = Number.isFinite(count) ? mergeMatch[1].replace(/count="\d+"/, `count="${parts.length}"`) : ` count="${parts.length}"`;
+    out = out.slice(0, mergeMatch.index) + `<mergeCells${attrs}>${parts.join('')}</mergeCells>` + out.slice(mergeMatch.index + mergeMatch[0].length);
+  }
+  return { xml: out, extra, newLastRow: lastItemRow + extra };
 }

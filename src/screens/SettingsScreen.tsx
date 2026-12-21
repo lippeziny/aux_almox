@@ -1,32 +1,40 @@
 import React, { useCallback, useState } from 'react';
 import { StyleSheet, Switch, Text, View } from 'react-native';
+import * as Sharing from 'expo-sharing';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useRuntime } from '../services/RuntimeContext';
 import type { RootStackParamList } from '../navigation';
-import { BigButton, Card, Header, LoadingView, Screen, SectionLabel } from '../ui/components';
+import { BigButton, Card, Dialog, Header, LoadingView, Screen, SectionLabel } from '../ui/components';
 import { colors, mono, space } from '../theme';
 import { formatDateTimeBr } from '../core/format';
 import { useReloadOnFocus } from '../ui/hooks';
-import type { ImportLog } from '../core/types';
+import type { ImportLog, Warehouse } from '../core/types';
+import { generateStockExport } from '../services/operations';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Settings'>;
 
 export function SettingsScreen({ navigation }: Props) {
-  const { repo } = useRuntime();
+  const { repo, fs } = useRuntime();
   const [stockLog, setStockLog] = useState<ImportLog | null>(null);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [exporting, setExporting] = useState(false);
+  const [lastExport, setLastExport] = useState<{ fileName: string; filePath: string } | null>(null);
+  const [notice, setNotice] = useState<{ title: string; message: string } | null>(null);
   const [sapLog, setSapLog] = useState<ImportLog | null>(null);
   const [showOptional, setShowOptional] = useState(false);
   const [loaded, setLoaded] = useState(false);
 
   const load = useCallback(async () => {
-    const [stock, sap, pref] = await Promise.all([
+    const [stock, sap, pref, whs] = await Promise.all([
       repo.lastImport('stock'),
       repo.lastImport('sap'),
       repo.getSetting('mostrar_status_opcionais'),
+      repo.listWarehouses(false),
     ]);
     setStockLog(stock);
     setSapLog(sap);
     setShowOptional(pref === '1');
+    setWarehouses(whs);
     setLoaded(true);
   }, [repo]);
   useReloadOnFocus(load);
@@ -34,6 +42,46 @@ export function SettingsScreen({ navigation }: Props) {
   const toggleOptional = async (value: boolean) => {
     setShowOptional(value);
     await repo.setSetting('mostrar_status_opcionais', value ? '1' : '0');
+  };
+
+  const toggleManaged = async (w: Warehouse, value: boolean) => {
+    setWarehouses((prev) => prev.map((x) => (x.id === w.id ? { ...x, managed: value } : x)));
+    try {
+      await repo.setWarehouseManaged(w.id, value);
+    } catch {
+      setWarehouses((prev) => prev.map((x) => (x.id === w.id ? { ...x, managed: !value } : x)));
+    }
+  };
+
+  const shareExport = async (filePath: string) => {
+    try {
+      if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(fs.uri(filePath));
+    } catch {
+      // compartilhamento cancelado ou indisponível
+    }
+  };
+
+  const doExport = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const res = await generateStockExport(repo, fs);
+      setLastExport({ fileName: res.fileName, filePath: res.filePath });
+      setNotice({
+        title: 'Estoque atualizado gerado',
+        message: `${res.fileName}
+
+O arquivo fica guardado na pasta de backup do app (backups/estoque).`,
+      });
+      await shareExport(res.filePath);
+    } catch (err) {
+      setNotice({
+        title: 'Não foi possível baixar o estoque',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (
@@ -103,6 +151,36 @@ export function SettingsScreen({ navigation }: Props) {
               testID="import-sap"
             />
           </Card>
+          <Card style={styles.card}>
+            <Text style={styles.cardTitle}>Baixar estoque atualizado</Text>
+            <Text style={styles.logEmpty}>
+              Gera uma cópia do arquivo de estoque importado com as quantidades atuais dos depósitos sob sua
+              responsabilidade, incluindo itens novos vindos de transferências.
+            </Text>
+            <BigButton
+              label={exporting ? 'Gerando…' : 'Baixar estoque atualizado'}
+              variant="primary"
+              icon="save"
+              rightIcon={null}
+              loading={exporting}
+              disabled={exporting || !stockLog}
+              onPress={() => void doExport()}
+              style={styles.cardBtn}
+              testID="export-stock"
+            />
+            {lastExport ? (
+              <BigButton
+                label="Compartilhar último arquivo"
+                sublabel={lastExport.fileName}
+                variant="secondary"
+                icon="share"
+                rightIcon={null}
+                onPress={() => void shareExport(lastExport.filePath)}
+                style={styles.cardBtn}
+                testID="share-export"
+              />
+            ) : null}
+          </Card>
 
           <SectionLabel>Cadastros</SectionLabel>
           <BigButton
@@ -115,6 +193,15 @@ export function SettingsScreen({ navigation }: Props) {
             testID="open-warehouses"
           />
           <BigButton
+            label="Obras e centros de custo"
+            sublabel="Nomes sugeridos nas linhas das operações"
+            icon="doc"
+            variant="secondary"
+            onPress={() => navigation.navigate('CostCenters')}
+            style={styles.rowBtn}
+            testID="open-cost-centers"
+          />
+          <BigButton
             label="Modelos Excel"
             sublabel="Restaurar ou substituir os modelos dos formulários"
             icon="doc"
@@ -123,6 +210,35 @@ export function SettingsScreen({ navigation }: Props) {
             style={styles.rowBtn}
             testID="open-templates"
           />
+
+          <SectionLabel>Depósitos sob responsabilidade</SectionLabel>
+          <Card style={styles.card}>
+            <Text style={styles.logEmpty}>
+              Só os depósitos marcados aparecem na busca e nas operações. Os demais continuam guardados para
+              a exportação do estoque.
+            </Text>
+            {warehouses.length === 0 ? (
+              <Text style={styles.logEmpty}>Os depósitos aparecem aqui depois de importar o estoque.</Text>
+            ) : (
+              warehouses.map((w) => (
+                <View key={w.id} style={styles.whRow}>
+                  <View style={styles.prefText}>
+                    <Text style={styles.whName}>{w.name}</Text>
+                    {!w.active ? <Text style={styles.logFile}>inativo</Text> : null}
+                  </View>
+                  <Switch
+                    value={w.managed}
+                    onValueChange={(v) => void toggleManaged(w, v)}
+                    trackColor={{ false: colors.line, true: colors.primary }}
+                    thumbColor={w.managed ? colors.accent : colors.surface}
+                    accessibilityLabel={`${w.name} sob minha responsabilidade`}
+                    accessibilityRole="switch"
+                    style={styles.switch}
+                  />
+                </View>
+              ))
+            )}
+          </Card>
 
           <SectionLabel>Preferências</SectionLabel>
           <Card style={styles.prefCard}>
@@ -144,6 +260,15 @@ export function SettingsScreen({ navigation }: Props) {
           </Card>
         </>
       )}
+      <Dialog
+        visible={!!notice}
+        title={notice?.title ?? ''}
+        message={notice?.message}
+        icon="check"
+        confirmLabel="Entendi"
+        onConfirm={() => setNotice(null)}
+        onCancel={() => setNotice(null)}
+      />
     </Screen>
   );
 }
@@ -159,4 +284,6 @@ const styles = StyleSheet.create({
   prefCard: { flexDirection: 'row', alignItems: 'center', gap: space.md },
   prefText: { flex: 1 },
   switch: { transform: [{ scaleX: 1.25 }, { scaleY: 1.25 }] },
+  whRow: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: space.sm, borderTopWidth: 1, borderTopColor: colors.line },
+  whName: { fontSize: 19, fontWeight: '700', color: colors.ink },
 });

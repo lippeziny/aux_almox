@@ -180,6 +180,21 @@ export function setCellString(xml: string, ref: string, value: string, defaultSt
   );
 }
 
+export function setCellStringSized(xml: string, ref: string, value: string, size: number, defaultStyle = ''): string {
+  const text = value ?? '';
+  return upsertCell(
+    xml,
+    ref,
+    (style) => {
+      const s = style !== '' ? ` s="${style}"` : '';
+      if (text === '') return `<c r="${ref}"${s} t="n"></c>`;
+      const sz = Math.max(6, Math.min(72, Math.round(size * 2) / 2));
+      return `<c r="${ref}"${s} t="inlineStr"><is><r><rPr><sz val="${sz}"/></rPr><t xml:space="preserve">${escapeXml(text)}</t></r></is></c>`;
+    },
+    defaultStyle,
+  );
+}
+
 export function numToXml(n: number): string {
   if (!Number.isFinite(n)) return '0';
   const rounded = Math.round(n * 1e6) / 1e6;
@@ -222,7 +237,9 @@ export function removeDrawingElements(xml: string): string {
 
 export function addDrawingRef(xml: string, relId: string): string {
   let out = xml;
-  if (!/xmlns:r=/.test(out.slice(0, out.indexOf('>') + 1))) {
+  const wsOpen = out.indexOf('<worksheet');
+  const wsClose = wsOpen >= 0 ? out.indexOf('>', wsOpen) : -1;
+  if (wsClose >= 0 && !/xmlns:r=/.test(out.slice(wsOpen, wsClose + 1))) {
     out = out.replace(/<worksheet\b/, '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"');
   }
   const tag = `<drawing r:id="${relId}"/>`;

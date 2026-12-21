@@ -1,7 +1,8 @@
 import { buildFileName, pad2, roundTo } from '../core/format';
+import { buildUpdatedStockWorkbook, exportStockFileName } from '../core/exportStock';
 import { normalizeText } from '../core/text';
 import { planApply, planRevert, toStockChanges, type PlannedSet } from '../core/stock';
-import { nameFields, validateForFinalize } from '../core/validation';
+import { nameFields, requesterDisplay, validateForFinalize } from '../core/validation';
 import {
   generateManifest,
   generateRequisition,
@@ -100,8 +101,7 @@ export function templateKindFor(op: Pick<Operation, 'type'>): TemplateKind {
   return op.type === 'manifest' ? 'manifest' : 'requisition';
 }
 
-async function readSignature(fs: FileStore, signatures: OperationSignatures, key: SignatureKey): Promise<Uint8Array | null> {
-  const path = signatures[key];
+async function readPng(fs: FileStore, path: string | null | undefined): Promise<Uint8Array | null> {
   if (!path) return null;
   try {
     if (!(await fs.exists(path))) return null;
@@ -110,6 +110,10 @@ async function readSignature(fs: FileStore, signatures: OperationSignatures, key
   } catch {
     return null;
   }
+}
+
+async function readSignature(fs: FileStore, signatures: OperationSignatures, key: SignatureKey): Promise<Uint8Array | null> {
+  return readPng(fs, signatures[key]);
 }
 
 export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number, now: Date = new Date()): Promise<{ operation: Operation; filePath: string; fileName: string; pages: number }> {
@@ -157,14 +161,20 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
     bytes = doc.bytes;
     pages = doc.pages;
   } else {
-    const [reqSig, authSig, clerkSig] = await Promise.all([
-      readSignature(fs, op.signatures, 'requester'),
+    const mode = op.requesterMode || (op.requesterSignature || op.signatures?.requester ? 'signature' : 'text');
+    const reqSig =
+      mode === 'signature'
+        ? await readPng(fs, op.requesterSignature || op.signatures?.requester)
+        : null;
+    const [authSig, clerkSig] = await Promise.all([
       readSignature(fs, op.signatures, 'authorizer'),
       readSignature(fs, op.signatures, 'clerk'),
     ]);
     const data: RequisitionData = {
       date: op.operationDate,
-      requester: op.requesterName.trim(),
+      issueDate: now,
+      requester: requesterDisplay(op),
+      requesterMode: mode,
       authorizer: op.authorizerName.trim(),
       clerk: op.clerkName.trim(),
       requesterSignature: reqSig,
@@ -179,7 +189,7 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
         application:
           it.application.trim() ||
           (op.type === 'transfer' && op.destinationWarehouse.trim()
-            ? `Transf. para ${op.destinationWarehouse.trim()}`
+            ? `Dep. destino: ${op.destinationWarehouse.trim()}`
             : ''),
       })),
     };
@@ -297,17 +307,32 @@ export async function saveOperationSignature(
   const path = signaturePath(opId, key);
   await fs.write(path, png);
   const signatures: OperationSignatures = { ...op.signatures, [key]: path };
-  await repo.updateOperationFields(opId, { signatures, updatedAt: new Date().toISOString() });
+  const patch: Parameters<typeof repo.updateOperationFields>[1] = {
+    signatures,
+    updatedAt: new Date().toISOString(),
+  };
+  if (key === 'requester' && op.type !== 'manifest') {
+    patch.requesterMode = 'signature';
+    patch.requesterSignature = path;
+    patch.requesterName = '';
+    patch.requesterText = '';
+  }
+  await repo.updateOperationFields(opId, patch);
   return path;
 }
 
 export async function removeOperationSignature(repo: Repo, fs: FileStore, opId: number, key: SignatureKey): Promise<void> {
   const op = await repo.getOperation(opId);
   if (!op) throw new Error('Operação não encontrada.');
-  const path = op.signatures[key];
+  const path = key === 'requester' && op.type !== 'manifest' ? op.requesterSignature || op.signatures[key] : op.signatures[key];
   const signatures: OperationSignatures = { ...op.signatures };
   delete signatures[key];
-  await repo.updateOperationFields(opId, { signatures, updatedAt: new Date().toISOString() });
+  const patch: Parameters<typeof repo.updateOperationFields>[1] = {
+    signatures,
+    updatedAt: new Date().toISOString(),
+  };
+  if (key === 'requester' && op.type !== 'manifest') patch.requesterSignature = null;
+  await repo.updateOperationFields(opId, patch);
   if (path) {
     try {
       await fs.remove(path);
@@ -322,7 +347,7 @@ export function describeOperation(op: Operation): string {
     return `${op.originWarehouse || '—'} → ${op.destinationWarehouse || '—'}`;
   }
   if (op.type === 'transfer') {
-    return `${op.originWarehouse || '—'} → ${op.destinationWarehouse || '—'}`;
+    return `${op.originWarehouse || '—'} → ${op.destinationWarehouse || 'Centro de custo / obra'}`;
   }
   return op.originWarehouse || 'Todos os depósitos';
 }
@@ -337,4 +362,43 @@ export function backupCountLimit(): number {
 
 export function timeLabel(date: Date): string {
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+export async function deleteDraftOperation(repo: Repo, fs: FileStore, opId: number): Promise<void> {
+  const op = await repo.getOperation(opId);
+  if (!op) throw new Error('Operação não encontrada.');
+  if (op.status !== 'draft') throw new Error('Só é possível excluir operações em rascunho.');
+  const paths = new Set<string>();
+  for (const p of Object.values(op.signatures ?? {})) if (p) paths.add(p);
+  if (op.requesterSignature) paths.add(op.requesterSignature);
+  if (op.generatedFilePath) paths.add(op.generatedFilePath);
+  const deleted = await repo.deleteDraftOperation(opId);
+  if (!deleted) throw new Error('Não foi possível excluir o rascunho.');
+  for (const p of paths) {
+    try {
+      await fs.remove(p);
+    } catch {
+      // arquivo já ausente
+    }
+  }
+}
+
+export async function generateStockExport(
+  repo: Repo,
+  fs: FileStore,
+  now: Date = new Date(),
+): Promise<{ filePath: string; fileName: string; bytes: Uint8Array }> {
+  const last = await repo.lastImport('stock');
+  if (!last) throw new Error('Importe o estoque antes de baixar o estoque atualizado.');
+  if (!last.originalFilePath || !(await fs.exists(last.originalFilePath))) {
+    throw new Error('O arquivo original desta importação não está disponível. Reimporte a planilha de estoque para poder baixar o estoque atualizado.');
+  }
+  const mapping = JSON.parse(last.columnMappingJson) as Parameters<typeof buildUpdatedStockWorkbook>[1];
+  const original = await fs.read(last.originalFilePath);
+  const rows = await repo.exportStockRows();
+  const bytes = buildUpdatedStockWorkbook(original, mapping, rows);
+  const fileName = exportStockFileName(now);
+  const filePath = `backups/estoque/${fileName}`;
+  await fs.write(filePath, bytes);
+  return { filePath, fileName, bytes };
 }

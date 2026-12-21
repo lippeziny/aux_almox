@@ -22,29 +22,68 @@ export function nameFields(type: OperationType): NameField[] {
   ];
 }
 
-export function displayName(op: Pick<Operation, 'type' | 'clerkName' | 'requesterName' | 'authorizerName'>): string {
-  const fields = nameFields(op.type);
-  for (const f of fields) {
+export function requesterDisplay(
+  op: Pick<Operation, 'type' | 'requesterMode' | 'requesterText' | 'requesterName' | 'requesterSignature' | 'signatures'>,
+): string {
+  if (op.type === 'manifest') return (op.requesterName ?? '').trim();
+  const mode = op.requesterMode;
+  if (mode === 'signature') return '';
+  if (mode === 'cost_center' || mode === 'text') return (op.requesterText || op.requesterName || '').trim();
+  return (op.requesterText || op.requesterName || '').trim();
+}
+
+export function displayName(
+  op: Pick<
+    Operation,
+    'type' | 'clerkName' | 'requesterName' | 'authorizerName' | 'requesterMode' | 'requesterText' | 'requesterSignature' | 'signatures'
+  >,
+): string {
+  const req = requesterDisplay(op);
+  if (req) return req;
+  if (op.type !== 'manifest' && op.requesterSignature) return 'Solicitante (assinatura)';
+  for (const f of nameFields(op.type)) {
+    if (f.nameKey === 'requesterName') continue;
     const v = (op[f.nameKey] ?? '').trim();
     if (v) return v;
   }
   return '';
 }
 
+export function operationWarnings(op: Operation): string[] {
+  if (op.type === 'manifest') return [];
+  const warnings: string[] = [];
+  const req = requesterDisplay(op);
+  const reqSig = op.requesterMode === 'signature' || (!op.requesterMode && !!(op.requesterSignature || op.signatures?.requester));
+  if (reqSig) {
+    if (!(op.requesterSignature || op.signatures?.requester)) warnings.push('Solicitante sem assinatura.');
+  } else if (!req) {
+    warnings.push('Solicitante não informado.');
+  }
+  if (!op.signatures?.authorizer) warnings.push('Autorizada por sem assinatura.');
+  if (!op.signatures?.clerk) warnings.push('Almoxarife sem assinatura.');
+  return warnings;
+}
+
 export function validateForFinalize(op: Operation, stock?: StockEntry[]): string[] {
   const errors: string[] = [];
   if (!op.items || op.items.length === 0) errors.push('Adicione ao menos um item.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(op.operationDate || '')) errors.push('Informe uma data válida.');
-  for (const f of nameFields(op.type)) {
-    if (!(op[f.nameKey] ?? '').trim()) errors.push(`Preencha o nome: ${f.label}.`);
+  if (op.type === 'manifest') {
+    for (const f of nameFields(op.type)) {
+      if (!(op[f.nameKey] ?? '').trim()) errors.push(`Preencha o nome: ${f.label}.`);
+    }
   }
   if (op.type === 'withdrawal') {
     if (!op.originWarehouse.trim()) errors.push('Escolha o depósito de origem.');
   }
   if (op.type === 'transfer') {
     if (!op.originWarehouse.trim()) errors.push('Escolha o depósito de origem.');
-    if (!op.destinationWarehouse.trim()) errors.push('Informe o depósito de destino.');
-    else if (normalizeText(op.originWarehouse) === normalizeText(op.destinationWarehouse)) {
+    const dest = op.destinationWarehouse.trim();
+    const hasCostCenter = (op.items ?? []).some((it) => (it.costCenter ?? '').trim() !== '');
+    if (!dest && !hasCostCenter) {
+      errors.push('Informe o centro de custo/obra ou o depósito destino.');
+    }
+    if (dest && normalizeText(op.originWarehouse) === normalizeText(dest)) {
       errors.push('O depósito de destino precisa ser diferente do da origem.');
     }
   }
@@ -73,10 +112,8 @@ export function validateForFinalize(op: Operation, stock?: StockEntry[]): string
         const s = stock.find((e) => e.code === it.code && e.warehouseId === it.warehouseId);
         if (!s) {
           errors.push(`Item ${it.position} (${it.code}): não está mais no estoque.`);
-        } else if (op.type === 'withdrawal' && it.quantity > s.quantity + 1e-9) {
+        } else if (it.quantity > s.quantity + 1e-9) {
           errors.push(`Item ${it.position} (${it.code}): quantidade maior que o saldo (${s.quantity}).`);
-        } else if (op.type === 'transfer' && Math.abs(s.quantity - it.quantity) > 1e-6) {
-          errors.push(`Item ${it.position} (${it.code}): o saldo mudou (agora ${s.quantity}). Reabra o item para atualizar.`);
         }
       }
     }

@@ -32,13 +32,24 @@ export function sameWarehouseName(a: string, b: string): boolean {
   return normalizeText(a) === normalizeText(b);
 }
 
-export function resolveTransferDestination(operation: Pick<Operation, 'destinationWarehouse' | 'originWarehouse'>, warehouses: Warehouse[]): Warehouse | null {
+export function resolveTransferDestination(
+  operation: Pick<Operation, 'destinationWarehouse' | 'originWarehouse'>,
+  warehouses: Warehouse[],
+): Warehouse | null {
   const name = operation.destinationWarehouse ?? '';
   if (!name.trim()) return null;
   const originNorm = normalizeText(operation.originWarehouse ?? '');
   return (
-    warehouses.find((w) => normalizeText(w.name) === normalizeText(name) && normalizeText(w.name) !== originNorm) ?? null
+    warehouses.find(
+      (w) => w.managed && normalizeText(w.name) === normalizeText(name) && normalizeText(w.name) !== originNorm,
+    ) ?? null
   );
+}
+
+function managedWarehouseById(warehouses: Warehouse[], id: number | null): Warehouse | null {
+  if (id === null) return null;
+  const w = warehouses.find((x) => x.id === id);
+  return w?.managed ? w : null;
 }
 
 export function planApply(op: Operation, stock: StockEntry[], warehouses: Warehouse[]): ApplyPlan {
@@ -61,6 +72,11 @@ export function planApply(op: Operation, stock: StockEntry[], warehouses: Wareho
       continue;
     }
     seen.add(seenKey);
+    const originWh = managedWarehouseById(warehouses, it.warehouseId);
+    if (!originWh) {
+      errors.push(`${label}: depósito fora da sua responsabilidade.`);
+      continue;
+    }
     const src = findEntry(stock, it.code, it.warehouseId);
     if (!src) {
       errors.push(`${label}: não está mais no estoque.`);
@@ -83,12 +99,17 @@ export function planApply(op: Operation, stock: StockEntry[], warehouses: Wareho
         });
       }
     } else if (op.type === 'transfer') {
-      if (Math.abs(src.quantity - it.quantity) > 1e-6) {
-        errors.push(`${label}: o saldo mudou desde o rascunho (agora ${src.quantity}).`);
+      if (!(it.quantity > 0)) {
+        errors.push(`${label}: quantidade inválida.`);
         continue;
       }
-      const originName = op.originWarehouse?.trim() || warehouses.find((w) => w.id === it.warehouseId)?.name || '';
-      if (destWarehouse && sameWarehouseName(destWarehouse.name, originName)) {
+      if (src.quantity + 1e-9 < it.quantity) {
+        errors.push(`${label}: saldo insuficiente (saldo ${src.quantity}, pedido ${it.quantity}).`);
+        continue;
+      }
+      const originName = op.originWarehouse?.trim() || originWh.name;
+      const destName = (op.destinationWarehouse ?? '').trim();
+      if (destName && sameWarehouseName(destName, originName)) {
         errors.push(`${label}: o depósito de destino é igual ao de origem.`);
         continue;
       }
@@ -96,7 +117,7 @@ export function planApply(op: Operation, stock: StockEntry[], warehouses: Wareho
         code: it.code,
         warehouseId: it.warehouseId,
         before: src.quantity,
-        after: 0,
+        after: roundTo(src.quantity - it.quantity, 6),
         existedBefore: true,
         description: src.description,
         unit: src.unit,

@@ -3,8 +3,8 @@ import { StyleSheet, Text, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useRuntime } from '../services/RuntimeContext';
 import type { RootStackParamList } from '../navigation';
-import { ValidationError, cancelOperation, describeOperation } from '../services/operations';
-import { displayName, nameFields, totalValue } from '../core/validation';
+import { ValidationError, cancelOperation, deleteDraftOperation, describeOperation } from '../services/operations';
+import { displayName, nameFields, requesterDisplay, totalValue } from '../core/validation';
 import { formatDateTimeBr, formatMoneyBr, formatNumberBr, isoToBr } from '../core/format';
 import {
   BigButton,
@@ -43,6 +43,7 @@ export function OperationDetailScreen({ navigation, route }: Props) {
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [cancelAsk, setCancelAsk] = useState(false);
+  const [deleteAsk, setDeleteAsk] = useState(false);
   const [warnings, setWarnings] = useState<string[] | null>(null);
   const [dialog, setDialog] = useState<{ title: string; message: string } | null>(null);
   const opRef = useRef<Operation | null>(null);
@@ -60,6 +61,20 @@ export function OperationDetailScreen({ navigation, route }: Props) {
     setLoading(false);
   }, [repo, opId]);
   useReloadOnFocus(load);
+
+  const doDeleteDraft = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await deleteDraftOperation(repo, fs, opId);
+      navigation.goBack();
+    } catch (err) {
+      setDeleteAsk(false);
+      setDialog({ title: 'Não foi possível excluir', message: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const doCancel = async (revertStock: boolean) => {
     if (busy) return;
@@ -143,20 +158,48 @@ export function OperationDetailScreen({ navigation, route }: Props) {
           </View>
         </Card>
 
-        <SectionLabel>Nomes no documento</SectionLabel>
+        <SectionLabel>Assinaturas e solicitante</SectionLabel>
         <Card style={styles.card}>
-          {fields.map((f) => {
-            const value = (op[f.nameKey] ?? '').trim();
-            return (
-              <View key={f.nameKey} style={styles.nameRow}>
-                <Text style={styles.nameLabel}>{f.label}</Text>
+          {isManifest ? (
+            fields.map((f) => {
+              const value = (op[f.nameKey] ?? '').trim();
+              return (
+                <View key={f.nameKey} style={styles.nameRow}>
+                  <Text style={styles.nameLabel}>{f.label}</Text>
+                  <Text style={styles.nameValue}>
+                    {value || '—'}
+                    {op.signatures[f.sigKey] ? '  ·  assinado' : '  ·  sem assinatura'}
+                  </Text>
+                </View>
+              );
+            })
+          ) : (
+            <>
+              <View style={styles.nameRow}>
+                <Text style={styles.nameLabel}>Solicitante</Text>
                 <Text style={styles.nameValue}>
-                  {value || '—'}
-                  {op.signatures[f.sigKey] ? '  ·  assinado' : '  ·  sem assinatura'}
+                  {requesterDisplay(op) || (op.requesterSignature || op.signatures.requester ? 'Assinatura na tela' : '—')}
+                  {op.requesterMode === 'signature' || op.requesterSignature || op.signatures.requester
+                    ? op.requesterSignature || op.signatures.requester
+                      ? '  ·  assinado'
+                      : '  ·  sem assinatura'
+                    : ''}
                 </Text>
               </View>
-            );
-          })}
+              <View style={styles.nameRow}>
+                <Text style={styles.nameLabel}>Autorizada por</Text>
+                <Text style={styles.nameValue}>
+                  {op.signatures.authorizer ? 'Assinado  ·  assinado' : '—  ·  sem assinatura'}
+                </Text>
+              </View>
+              <View style={styles.nameRow}>
+                <Text style={styles.nameLabel}>Almoxarife</Text>
+                <Text style={styles.nameValue}>
+                  {op.signatures.clerk ? 'Assinado  ·  assinado' : '—  ·  sem assinatura'}
+                </Text>
+              </View>
+            </>
+          )}
         </Card>
 
         <SectionLabel right={<Text style={styles.count}>{op.items.length} item(ns)</Text>}>Itens</SectionLabel>
@@ -237,12 +280,12 @@ export function OperationDetailScreen({ navigation, route }: Props) {
               style={styles.action}
             />
             <BigButton
-              label="Cancelar rascunho"
-              sublabel="Nenhum arquivo foi gerado e o estoque não muda"
+              label="Excluir rascunho"
+              sublabel="Apaga itens e assinaturas do rascunho. O estoque não muda."
               icon="trash"
               variant="secondary"
               disabled={busy}
-              onPress={() => setCancelAsk(true)}
+              onPress={() => setDeleteAsk(true)}
               style={styles.action}
             />
           </>
@@ -343,14 +386,10 @@ export function OperationDetailScreen({ navigation, route }: Props) {
       ) : (
         <Dialog
           visible={cancelAsk}
-          title={op.status === 'draft' ? 'Cancelar rascunho?' : 'Cancelar operação?'}
-          message={
-            op.status === 'draft'
-              ? 'O rascunho será marcado como cancelado. Nenhum arquivo foi gerado e o estoque não muda.'
-              : 'A operação será marcada como cancelada e continuará no histórico. Nenhuma alteração será feita no estoque.'
-          }
+          title="Cancelar operação?"
+          message="A operação será marcada como cancelada e continuará no histórico. Nenhuma alteração será feita no estoque."
           icon="alert"
-          confirmLabel={op.status === 'draft' ? 'Cancelar rascunho' : 'Cancelar operação'}
+          confirmLabel="Cancelar operação"
           confirmVariant="danger"
           cancelLabel="Manter"
           onConfirm={() => void doCancel(false)}
@@ -358,6 +397,19 @@ export function OperationDetailScreen({ navigation, route }: Props) {
         />
       )}
 
+      <Dialog
+        visible={deleteAsk}
+        title="Excluir rascunho"
+        message="Apagar definitivamente este rascunho? Itens e assinaturas do rascunho serão removidos. O estoque não muda."
+        icon="trash"
+        confirmLabel={busy ? 'Excluindo…' : 'Excluir rascunho'}
+        confirmVariant="danger"
+        cancelLabel="Manter"
+        onConfirm={() => void doDeleteDraft()}
+        onCancel={() => {
+          if (!busy) setDeleteAsk(false);
+        }}
+      />
       <Dialog
         visible={!!warnings}
         title="Estoque revertido com avisos"

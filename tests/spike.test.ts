@@ -114,7 +114,7 @@ test('T1(a) importa 20 mil linhas com sharedStrings e preserva zeros à esquerda
   assert.ok(elapsed < 1500, `demorou ${elapsed}ms`);
 });
 
-test('T1(b) romaneio real: 32 itens, 2 páginas, assinaturas e formatação preservada', () => {
+test('T1(b) romaneio real: 32 itens em página única, assinaturas e formatação preservada', () => {
   const items = Array.from({ length: 32 }, (_, i) => ({
     description: `Item de teste ${i + 1} <&> "aspas"`,
     quantity: (i + 1) * 1.5,
@@ -132,69 +132,56 @@ test('T1(b) romaneio real: 32 itens, 2 páginas, assinaturas e formatação pres
     deliveredBySignature: SIGNATURE,
     receivedBySignature: SIGNATURE,
   });
-  assert.equal(doc.pages, 2);
+  assert.equal(doc.pages, 1);
   fs.writeFileSync(path.join(OUT, 'romaneio_32_itens.xlsx'), doc.bytes);
 
   const wb = parseWorkbook(doc.bytes);
-  assert.deepEqual(wb.sheetNames, ['Romaneio', 'Legenda', 'Romaneio 2']);
+  assert.deepEqual(wb.sheetNames, ['Romaneio', 'Legenda']);
   const p1 = wb.sheets['Romaneio'].rows;
-  const p2 = wb.sheets['Romaneio 2'].rows;
-  const cell = (rows: typeof p1, row: number, col: number) => rows.find((r) => r.rowNumber === row)?.cells[col] ?? '';
+  const cell = (row: number, col: number) => p1.find((r) => r.rowNumber === row)?.cells[col] ?? '';
 
-  assert.equal(cell(p1, 4, 0), ' DEPÓSITO EMISSOR:  ALMOX CENTRAL');
-  assert.equal(cell(p1, 4, 2), ' DEPÓSITO DESTINO:  OBRA NORTE');
-  assert.equal(cell(p1, 4, 5), ' DATA:  20/12/2026');
-  assert.equal(cell(p1, 3, 5), '1 de 2');
-  assert.equal(cell(p1, 6, 0), '1');
-  assert.equal(cell(p1, 6, 1), 'Item de teste 1 <&> "aspas"');
-  assert.equal(cell(p1, 6, 2), '1.5');
-  assert.equal(cell(p1, 6, 3), 'UN');
-  assert.equal(cell(p1, 6, 4), '10');
-  assert.equal(cell(p1, 35, 0), '30');
-  assert.equal(cell(p1, 35, 1), 'Item de teste 30 <&> "aspas"');
-  assert.equal(cell(p1, 40, 0), ' ENTREGUE POR:  Maria Souza');
-  assert.equal(cell(p1, 42, 0), ' RETIRADOR POR:  João Pereira');
-  assert.equal(cell(p1, 41, 4), '21/12/2026');
-
-  assert.equal(cell(p2, 3, 5), '2 de 2');
-  assert.equal(cell(p2, 6, 0), '31');
-  assert.equal(cell(p2, 6, 1), 'Item de teste 31 <&> "aspas"');
-  assert.equal(cell(p2, 7, 0), '32');
-  assert.equal(cell(p2, 7, 1), 'Item de teste 32 <&> "aspas"');
-  assert.equal(cell(p2, 8, 1), '');
-  assert.equal(cell(p2, 35, 0), '60');
+  assert.equal(cell(4, 0), ' DEPÓSITO EMISSOR:  ALMOX CENTRAL');
+  assert.equal(cell(4, 2), ' DEPÓSITO DESTINO:  OBRA NORTE');
+  assert.equal(cell(4, 5), ' DATA:  20/12/2026');
+  assert.equal(cell(3, 5), '1 de 1');
+  assert.equal(cell(6, 0), '1');
+  assert.equal(cell(6, 1), 'Item de teste 1 <&> "aspas"');
+  assert.equal(cell(6, 2), '1.5');
+  assert.equal(cell(6, 3), 'UN');
+  assert.equal(cell(6, 4), '10');
+  assert.equal(cell(35, 0), '30');
+  assert.equal(cell(36, 0), '31');
+  assert.equal(cell(37, 1), 'Item de teste 32 <&> "aspas"');
+  assert.equal(cell(38, 0), 'VALOR TOTAL');
+  assert.equal(cell(38, 5), '12012');
+  assert.equal(cell(42, 0), ' ENTREGUE POR:  Maria Souza');
+  assert.equal(cell(44, 0), ' RETIRADOR POR:  João Pereira');
+  assert.equal(cell(43, 4), '21/12/2026');
 
   const files = unzipSync(doc.bytes);
   const tpl = unzipSync(new Uint8Array(ROMANEIO));
   assert.deepEqual(files['xl/styles.xml'], tpl['xl/styles.xml'], 'styles.xml idêntico ao modelo');
   const s1 = strFromU8(files['xl/worksheets/sheet1.xml']);
-  assert.match(s1, /<mergeCells count="13">/);
-  assert.match(s1, /<mergeCell ref="A39:B39"\/>/);
+  assert.match(s1, /<mergeCell ref="A41:B41"\/>/);
   assert.match(s1, /<pageSetup orientation="portrait" paperSize="9" fitToHeight="1" fitToWidth="1"\/>/);
   assert.match(s1, /<drawing r:id="rId1"\/>/);
-  assert.match(s1, /<f>SUM\(F6:F35\)<\/f><v>/);
-  assert.match(s1, /<f>C6\*E6<\/f><v>15<\/v>/);
 
   assert.ok(files['xl/drawings/drawing1.xml']);
-  assert.ok(files['xl/drawings/drawing2.xml']);
   assert.ok(files['xl/media/image1.png']);
   assert.deepEqual(files['xl/media/image1.png'], SIGNATURE);
   const d1 = strFromU8(files['xl/drawings/drawing1.xml']);
-  assert.match(d1, /<xdr:from><xdr:col>0<\/xdr:col><xdr:colOff>0<\/xdr:colOff><xdr:row>38<\/xdr:row>/);
-  assert.match(d1, /<xdr:to><xdr:col>2<\/xdr:col><xdr:colOff>0<\/xdr:colOff><xdr:row>39<\/xdr:row>/);
   assert.match(d1, /<xdr:from><xdr:col>0<\/xdr:col><xdr:colOff>0<\/xdr:colOff><xdr:row>40<\/xdr:row>/);
+  assert.match(d1, /<xdr:to><xdr:col>2<\/xdr:col><xdr:colOff>0<\/xdr:colOff><xdr:row>41<\/xdr:row>/);
+  assert.match(d1, /<xdr:from><xdr:col>0<\/xdr:col><xdr:colOff>0<\/xdr:colOff><xdr:row>42<\/xdr:row>/);
+  assert.equal((d1.match(/<xdr:twoCellAnchor\b/g) ?? []).length, 2);
   const ct = strFromU8(files['[Content_Types].xml']);
   assert.match(ct, /Extension="png"/);
   assert.match(ct, /drawing\+xml/);
   const wbx = strFromU8(files['xl/workbook.xml']);
-  assert.match(wbx, /name="Romaneio 2"/);
-  assert.match(wbx, /_xlnm.Print_Area" localSheetId="2">'Romaneio 2'!\$A\$1:\$F\$43/);
-  const rels = strFromU8(files['xl/_rels/workbook.xml.rels']);
-  assert.match(rels, /Target="\/xl\/worksheets\/sheet3.xml"/);
-  assert.ok(files['xl/worksheets/_rels/sheet3.xml.rels']);
+  assert.doesNotMatch(wbx, /name="Romaneio 2"/);
 });
 
-test('T1(b) requisição real: 45 itens, 3 páginas, 3 assinaturas e células [confirmar] intactas', () => {
+test('T1(b) requisição real: 45 itens em uma aba, logotipo, 3 assinaturas e datas', () => {
   const items = Array.from({ length: 45 }, (_, i) => ({
     quantity: i + 1,
     unit: 'UN',
@@ -213,54 +200,44 @@ test('T1(b) requisição real: 45 itens, 3 páginas, 3 assinaturas e células [c
     authorizerSignature: SIGNATURE,
     clerkSignature: SIGNATURE,
   });
-  assert.equal(doc.pages, 3);
+  assert.equal(doc.pages, 1);
   fs.writeFileSync(path.join(OUT, 'requisicao_45_itens.xlsx'), doc.bytes);
 
   const wb = parseWorkbook(doc.bytes);
-  assert.deepEqual(wb.sheetNames, ['Requisição interna', 'Legenda', 'Requisição interna 2', 'Requisição interna 3']);
-  const p1 = wb.sheets['Requisição interna'].rows;
-  const p2 = wb.sheets['Requisição interna 2'].rows;
-  const p3 = wb.sheets['Requisição interna 3'].rows;
-  const cell = (rows: typeof p1, row: number, col: number) => rows.find((r) => r.rowNumber === row)?.cells[col] ?? '';
+  assert.deepEqual(wb.sheetNames, ['Requisição Interna']);
+  const p1 = wb.sheets['Requisição Interna'].rows;
+  const cell = (row: number, col: number) => p1.find((r) => r.rowNumber === row)?.cells[col] ?? '';
 
-  assert.equal(cell(p1, 1, 4), ' DATA:  20/12/2026');
-  assert.equal(cell(p1, 4, 2), '[confirmar]');
-  assert.equal(cell(p1, 4, 3), '[confirmar]');
-  assert.equal(cell(p1, 4, 4), '[confirmar]');
-  assert.equal(cell(p1, 6, 0), '1');
-  assert.equal(cell(p1, 6, 1), 'UN');
-  assert.equal(cell(p1, 6, 2), '000001');
-  assert.equal(cell(p1, 6, 3), 'Material 1');
-  assert.equal(cell(p1, 6, 4), 'CC-100');
-  assert.equal(cell(p1, 6, 5), 'Manutenção');
-  assert.equal(cell(p1, 25, 3), 'Material 20');
-  assert.equal(cell(p1, 28, 0), '  Nome legível:  Ana Lima');
-  assert.equal(cell(p1, 28, 3), '  Nome legível:  Carlos Reis');
-  assert.equal(cell(p1, 28, 4), '  Nome legível:  Pedro Alves');
-
-  assert.equal(cell(p2, 6, 0), '21');
-  assert.equal(cell(p2, 6, 2), '000021');
-  assert.equal(cell(p2, 6, 5), '');
-  assert.equal(cell(p2, 25, 3), 'Material 40');
-  assert.equal(cell(p3, 6, 0), '41');
-  assert.equal(cell(p3, 6, 3), 'Material 41');
-  assert.equal(cell(p3, 10, 3), 'Material 45');
-  assert.equal(cell(p3, 11, 3), '');
+  assert.match(cell(3, 19), /20\/12\/2026/);
+  assert.equal(cell(4, 0), 'Qntd.');
+  assert.equal(cell(5, 0), '1');
+  assert.equal(cell(5, 2), 'UN');
+  assert.equal(cell(5, 3), '000001');
+  assert.equal(cell(5, 6), 'Material 1');
+  assert.equal(cell(5, 16), 'CC-100');
+  assert.equal(cell(5, 19), 'Manutenção');
+  assert.equal(cell(25, 6), 'Material 21');
+  assert.equal(cell(25, 19), '');
+  assert.equal(cell(49, 6), 'Material 45');
+  assert.equal(cell(50, 0), 'Solicitante');
+  assert.equal(cell(50, 7), 'Autorizado por');
+  assert.equal(cell(50, 15), 'Almoxarife');
+  assert.equal(cell(52, 0), 'Nome legível', 'modo assinatura não imprime nome legível');
 
   const files = unzipSync(doc.bytes);
   const tpl = unzipSync(new Uint8Array(REQUISICAO));
-  assert.deepEqual(files['xl/styles.xml'], tpl['xl/styles.xml']);
+  assert.equal(Object.keys(files).filter((k) => /^xl\/media\//.test(k)).length, 4, 'logotipo + 3 assinaturas');
+  assert.ok(files['xl/media/image1.jpeg'], 'logotipo preservado');
+  assert.equal(Object.keys(files).filter((k) => /^xl\/drawings\/drawing\d+\.xml$/.test(k)).length, 1);
   const s1 = strFromU8(files['xl/worksheets/sheet1.xml']);
-  assert.match(s1, /<mergeCells count="11">/);
-  assert.match(s1, /<pageSetup orientation="landscape"/);
+  assert.match(s1, /<mergeCell ref="A51:G51"\/>/);
   assert.match(s1, /<drawing r:id="rId1"\/>/);
   const d1 = strFromU8(files['xl/drawings/drawing1.xml']);
-  assert.match(d1, /<xdr:from><xdr:col>0<\/xdr:col><xdr:colOff>0<\/xdr:colOff><xdr:row>26<\/xdr:row><xdr:rowOff>0<\/xdr:rowOff><\/xdr:from><xdr:to><xdr:col>3<\/xdr:col>/);
-  assert.match(d1, /<xdr:from><xdr:col>3<\/xdr:col><xdr:colOff>0<\/xdr:colOff><xdr:row>26<\/xdr:row><xdr:rowOff>0<\/xdr:rowOff><\/xdr:from><xdr:to><xdr:col>4<\/xdr:col>/);
-  assert.match(d1, /<xdr:from><xdr:col>4<\/xdr:col><xdr:colOff>0<\/xdr:colOff><xdr:row>26<\/xdr:row><xdr:rowOff>0<\/xdr:rowOff><\/xdr:from><xdr:to><xdr:col>6<\/xdr:col>/);
-  assert.ok(files['xl/media/image9.png'], '3 páginas × 3 assinaturas = 9 imagens');
-  assert.ok(files['xl/worksheets/sheet4.xml']);
-  assert.ok(files['xl/drawings/drawing3.xml']);
+  assert.match(d1, /<xdr:from><xdr:col>0<\/xdr:col><xdr:colOff>0<\/xdr:colOff><xdr:row>50<\/xdr:row>/);
+  assert.match(d1, /<xdr:from><xdr:col>7<\/xdr:col><xdr:colOff>0<\/xdr:colOff><xdr:row>50<\/xdr:row>/);
+  assert.match(d1, /<xdr:from><xdr:col>15<\/xdr:col><xdr:colOff>0<\/xdr:colOff><xdr:row>50<\/xdr:row>/);
+  assert.equal((d1.match(/<xdr:twoCellAnchor\b/g) ?? []).length, 4, 'logotipo + 3 assinaturas');
+  assert.ok(tpl['xl/media/image1.jpeg']);
 });
 
 test('T1(b) sem assinatura não cria drawing e página única funciona', () => {
@@ -279,5 +256,5 @@ test('T1(b) sem assinatura não cria drawing e página única funciona', () => {
   const rows = wb.sheets['Romaneio'].rows;
   assert.equal(rows.find((r) => r.rowNumber === 3)?.cells[5], '1 de 1');
   assert.equal(MANIFEST_MAPPING.rowsPerPage, 30);
-  assert.equal(REQUISITION_MAPPING.rowsPerPage, 20);
+  assert.equal(REQUISITION_MAPPING.rowsPerPage, 15);
 });

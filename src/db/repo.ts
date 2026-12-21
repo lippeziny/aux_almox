@@ -1,5 +1,6 @@
 import type { SqlDb, SqlParam } from './sql';
 import type {
+  CostCenter,
   DocTemplate,
   ImportKind,
   ImportLog,
@@ -10,6 +11,7 @@ import type {
   OperationSignatures,
   OperationStatus,
   OperationType,
+  RequesterMode,
   SapItem,
   SearchResult,
   StockBackup,
@@ -27,6 +29,8 @@ export interface StockImportRow {
   quantity: number;
   unit: string;
   warehouseName: string;
+  sourceSheet?: string;
+  sourceRow?: number;
 }
 
 export interface SapImportRow {
@@ -42,6 +46,9 @@ export interface OperationPatch {
   originWarehouse?: string;
   destinationWarehouse?: string;
   requesterName?: string;
+  requesterMode?: RequesterMode | '';
+  requesterText?: string;
+  requesterSignature?: string | null;
   authorizerName?: string;
   clerkName?: string;
   signatures?: OperationSignatures;
@@ -70,6 +77,9 @@ interface OperationRow {
   origin_warehouse: string;
   destination_warehouse: string;
   requester_name: string;
+  requester_mode?: string;
+  requester_text?: string;
+  requester_signature?: string | null;
   authorizer_name: string;
   clerk_name: string;
   signatures: string;
@@ -116,6 +126,9 @@ function mapOperation(row: OperationRow, items: OperationItem[]): Operation {
     originWarehouse: row.origin_warehouse ?? '',
     destinationWarehouse: row.destination_warehouse ?? '',
     requesterName: row.requester_name ?? '',
+    requesterMode: (row.requester_mode as RequesterMode | '' | undefined) ?? '',
+    requesterText: row.requester_text ?? '',
+    requesterSignature: row.requester_signature ?? null,
     authorizerName: row.authorizer_name ?? '',
     clerkName: row.clerk_name ?? '',
     signatures: parseJson<OperationSignatures>(row.signatures, {}),
@@ -147,8 +160,8 @@ function mapOperationItem(row: OperationItemRow): OperationItem {
   };
 }
 
-function mapWarehouse(row: { id: number; name: string; active: number }): Warehouse {
-  return { id: row.id, name: row.name, active: !!row.active };
+function mapWarehouse(row: { id: number; name: string; active: number; managed: number }): Warehouse {
+  return { id: row.id, name: row.name, active: !!row.active, managed: !!row.managed };
 }
 
 const OP_SELECT = `SELECT o.*, (SELECT COUNT(*) FROM operation_item oi WHERE oi.operation_id = o.id) AS item_count FROM operation o`;
@@ -165,27 +178,69 @@ export class Repo {
     await this.db.run('INSERT INTO setting (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, value]);
   }
 
-  async listWarehouses(activeOnly = false): Promise<Warehouse[]> {
-    const sql = activeOnly
-      ? 'SELECT id, name, active FROM warehouse WHERE active = 1 ORDER BY name COLLATE NOCASE'
-      : 'SELECT id, name, active FROM warehouse ORDER BY active DESC, name COLLATE NOCASE';
-    const rows = await this.db.all<{ id: number; name: string; active: number }>(sql);
+  async listWarehouses(activeOnly = false, managedOnly = false): Promise<Warehouse[]> {
+    const conds: string[] = [];
+    if (activeOnly) conds.push('active = 1');
+    if (managedOnly) conds.push('managed = 1');
+    const where = conds.length ? ` WHERE ${conds.join(' AND ')}` : '';
+    const order = activeOnly ? 'name COLLATE NOCASE' : 'active DESC, name COLLATE NOCASE';
+    const rows = await this.db.all<{ id: number; name: string; active: number; managed: number }>(
+      `SELECT id, name, active, managed FROM warehouse${where} ORDER BY ${order}`,
+    );
     return rows.map(mapWarehouse);
   }
 
   async getWarehouse(id: number): Promise<Warehouse | null> {
-    const row = await this.db.get<{ id: number; name: string; active: number }>('SELECT id, name, active FROM warehouse WHERE id = ?', [id]);
+    const row = await this.db.get<{ id: number; name: string; active: number; managed: number }>(
+      'SELECT id, name, active, managed FROM warehouse WHERE id = ?',
+      [id],
+    );
     return row ? mapWarehouse(row) : null;
   }
 
   async findWarehouseByName(name: string): Promise<Warehouse | null> {
     const clean = (name ?? '').trim();
     if (!clean) return null;
-    const row = await this.db.get<{ id: number; name: string; active: number }>(
-      'SELECT id, name, active FROM warehouse WHERE name = ? COLLATE NOCASE',
+    const row = await this.db.get<{ id: number; name: string; active: number; managed: number }>(
+      'SELECT id, name, active, managed FROM warehouse WHERE name = ? COLLATE NOCASE',
       [clean],
     );
     return row ? mapWarehouse(row) : null;
+  }
+
+  async setWarehouseManaged(id: number, managed: boolean): Promise<void> {
+    await this.db.run('UPDATE warehouse SET managed = ? WHERE id = ?', [managed ? 1 : 0, id]);
+  }
+
+  async listCostCenters(): Promise<CostCenter[]> {
+    const rows = await this.db.all<{ id: number; name: string }>(
+      'SELECT id, name FROM cost_center ORDER BY name COLLATE NOCASE',
+    );
+    return rows;
+  }
+
+  async addCostCenter(name: string): Promise<CostCenter> {
+    const clean = (name ?? '').trim();
+    if (!clean) throw new Error('Informe o nome da obra ou centro de custo.');
+    const dup = await this.db.get<{ id: number }>('SELECT id FROM cost_center WHERE name = ? COLLATE NOCASE', [clean]);
+    if (dup) throw new Error('Já existe uma obra ou centro de custo com esse nome.');
+    const res = await this.db.run('INSERT INTO cost_center (name) VALUES (?)', [clean]);
+    return { id: res.lastInsertRowId, name: clean };
+  }
+
+  async renameCostCenter(id: number, name: string): Promise<void> {
+    const clean = (name ?? '').trim();
+    if (!clean) throw new Error('Informe o nome da obra ou centro de custo.');
+    const dup = await this.db.get<{ id: number }>(
+      'SELECT id FROM cost_center WHERE name = ? COLLATE NOCASE AND id <> ?',
+      [clean, id],
+    );
+    if (dup) throw new Error('Já existe uma obra ou centro de custo com esse nome.');
+    await this.db.run('UPDATE cost_center SET name = ? WHERE id = ?', [clean, id]);
+  }
+
+  async deleteCostCenter(id: number): Promise<void> {
+    await this.db.run('DELETE FROM cost_center WHERE id = ?', [id]);
   }
 
   async renameWarehouse(id: number, name: string): Promise<void> {
@@ -214,8 +269,12 @@ export class Repo {
     await this.db.run('UPDATE warehouse SET active = ? WHERE id = ?', [active ? 1 : 0, id]);
   }
 
-  async countStockItems(): Promise<number> {
-    const row = await this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM stock_item');
+  async countStockItems(managedOnly = true): Promise<number> {
+    const row = await this.db.get<{ n: number }>(
+      managedOnly
+        ? 'SELECT COUNT(*) AS n FROM stock_item si JOIN warehouse w ON w.id = si.warehouse_id WHERE w.managed = 1'
+        : 'SELECT COUNT(*) AS n FROM stock_item',
+    );
     return row?.n ?? 0;
   }
 
@@ -232,6 +291,7 @@ export class Repo {
       imported_at: string;
       column_mapping_json: string;
       row_count: number;
+      original_file_path?: string | null;
     }>('SELECT * FROM import_log WHERE kind = ? ORDER BY id DESC LIMIT 1', [kind]);
     if (!row) return null;
     return {
@@ -241,6 +301,7 @@ export class Repo {
       importedAt: row.imported_at,
       columnMappingJson: row.column_mapping_json,
       rowCount: row.row_count,
+      originalFilePath: row.original_file_path ?? null,
     };
   }
 
@@ -271,22 +332,41 @@ export class Repo {
     return { warehouses, items };
   }
 
-  async replaceStock(rows: StockImportRow[], meta: { fileName: string; mappingJson: string }): Promise<{ imported: number; warehouses: number }> {
+  async replaceStock(
+    rows: StockImportRow[],
+    meta: { fileName: string; mappingJson: string; originalFilePath?: string | null; managedNames?: string[] | null },
+  ): Promise<{ imported: number; warehouses: number }> {
     return this.db.transaction(async (tx) => {
       await tx.run('DELETE FROM stock_item');
-      const existing = await tx.all<{ id: number; name: string }>('SELECT id, name FROM warehouse');
+      const existing = await tx.all<{ id: number; name: string; managed: number }>(
+        'SELECT id, name, managed FROM warehouse',
+      );
       const whMap = new Map<string, number>();
       for (const w of existing) whMap.set(w.name.toLowerCase(), w.id);
+      const managedSet = meta.managedNames ? new Set(meta.managedNames.map((n) => n.trim().toLowerCase())) : null;
       const touched = new Set<string>();
-      const prepared: { code: string; description: string; norm: string; quantity: number; unit: string; wid: number }[] = [];
+      const prepared: {
+        code: string;
+        description: string;
+        norm: string;
+        quantity: number;
+        unit: string;
+        wid: number;
+        sheet: string;
+        row: number | null;
+      }[] = [];
       for (const r of rows) {
         const whName = r.warehouseName.trim();
         const key = whName.toLowerCase();
         let wid = whMap.get(key);
+        const isManaged = managedSet ? managedSet.has(key) : null;
         if (wid === undefined) {
-          const res = await tx.run('INSERT INTO warehouse (name, active) VALUES (?, 1)', [whName]);
+          const managed = isManaged === null ? 1 : isManaged ? 1 : 0;
+          const res = await tx.run('INSERT INTO warehouse (name, active, managed) VALUES (?, 1, ?)', [whName, managed]);
           wid = res.lastInsertRowId;
           whMap.set(key, wid);
+        } else if (isManaged !== null) {
+          await tx.run('UPDATE warehouse SET managed = ? WHERE id = ?', [isManaged ? 1 : 0, wid]);
         }
         touched.add(key);
         prepared.push({
@@ -296,28 +376,41 @@ export class Repo {
           quantity: r.quantity,
           unit: r.unit ?? '',
           wid,
+          sheet: r.sourceSheet ?? '',
+          row: r.sourceRow ?? null,
         });
+      }
+      if (managedSet) {
+        for (const w of existing) {
+          if (!touched.has(w.name.toLowerCase())) {
+            await tx.run('UPDATE warehouse SET managed = 0 WHERE id = ?', [w.id]);
+          }
+        }
       }
       const CHUNK = 50;
       for (let i = 0; i < prepared.length; i += CHUNK) {
         const chunk = prepared.slice(i, i + CHUNK);
-        const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?)').join(', ');
+        const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
         const params: SqlParam[] = [];
-        for (const r of chunk) params.push(r.code, r.description, r.norm, r.quantity, r.unit, r.wid);
+        for (const r of chunk) {
+          params.push(r.code, r.description, r.norm, r.quantity, r.unit, r.wid, r.sheet, r.row);
+        }
         await tx.run(
-          `INSERT INTO stock_item (code, description, description_norm, quantity, unit, warehouse_id)
+          `INSERT INTO stock_item (code, description, description_norm, quantity, unit, warehouse_id, source_sheet, source_row)
            VALUES ${placeholders}
            ON CONFLICT(code, warehouse_id) DO UPDATE SET
              description = excluded.description,
              description_norm = excluded.description_norm,
              quantity = excluded.quantity,
-             unit = excluded.unit`,
+             unit = excluded.unit,
+             source_sheet = excluded.source_sheet,
+             source_row = excluded.source_row`,
           params,
         );
       }
       await tx.run(
-        'INSERT INTO import_log (kind, file_name, imported_at, column_mapping_json, row_count) VALUES (?, ?, ?, ?, ?)',
-        ['stock', meta.fileName, nowIso(), meta.mappingJson, prepared.length],
+        'INSERT INTO import_log (kind, file_name, imported_at, column_mapping_json, row_count, original_file_path) VALUES (?, ?, ?, ?, ?, ?)',
+        ['stock', meta.fileName, nowIso(), meta.mappingJson, prepared.length, meta.originalFilePath ?? null],
       );
       return { imported: prepared.length, warehouses: touched.size };
     });
@@ -372,7 +465,7 @@ export class Repo {
       SELECT si.code AS code, si.description AS description, si.unit AS unit, si.quantity AS quantity,
              NULL AS unitPrice, si.warehouse_id AS warehouseId, w.name AS warehouseName, 'stock' AS source
       FROM stock_item si JOIN warehouse w ON w.id = si.warehouse_id
-      WHERE w.active = 1${where}
+      WHERE w.active = 1 AND w.managed = 1${where}
         AND ((si.code LIKE ? ESCAPE '\\' OR si.code LIKE ? ESCAPE '\\') OR (${descConds}))
       ORDER BY CASE WHEN si.code = ? THEN 0 WHEN si.code LIKE ? ESCAPE '\\' THEN 1 WHEN si.code LIKE ? ESCAPE '\\' THEN 2 ELSE 3 END,
                si.code COLLATE NOCASE, w.name COLLATE NOCASE
@@ -472,13 +565,17 @@ export class Repo {
     await this.db.transaction(async (tx) => {
       await tx.run(
         `UPDATE operation SET operation_date = ?, origin_warehouse = ?, destination_warehouse = ?,
-           requester_name = ?, authorizer_name = ?, clerk_name = ?, signatures = ?, updated_at = ?
+           requester_name = ?, requester_mode = ?, requester_text = ?, requester_signature = ?,
+           authorizer_name = ?, clerk_name = ?, signatures = ?, updated_at = ?
          WHERE id = ?`,
         [
           op.operationDate,
           op.originWarehouse,
           op.destinationWarehouse,
           op.requesterName,
+          op.requesterMode ?? '',
+          op.requesterText ?? '',
+          op.requesterSignature ?? null,
           op.authorizerName,
           op.clerkName,
           JSON.stringify(op.signatures ?? {}),
@@ -523,6 +620,9 @@ export class Repo {
     if (patch.originWarehouse !== undefined) add('origin_warehouse', patch.originWarehouse);
     if (patch.destinationWarehouse !== undefined) add('destination_warehouse', patch.destinationWarehouse);
     if (patch.requesterName !== undefined) add('requester_name', patch.requesterName);
+    if (patch.requesterMode !== undefined) add('requester_mode', patch.requesterMode);
+    if (patch.requesterText !== undefined) add('requester_text', patch.requesterText);
+    if (patch.requesterSignature !== undefined) add('requester_signature', patch.requesterSignature);
     if (patch.authorizerName !== undefined) add('authorizer_name', patch.authorizerName);
     if (patch.clerkName !== undefined) add('clerk_name', patch.clerkName);
     if (patch.signatures !== undefined) add('signatures', JSON.stringify(patch.signatures));
@@ -543,6 +643,43 @@ export class Repo {
       [limit],
     );
     return rows.map((r) => r.cost_center);
+  }
+
+  async deleteDraftOperation(id: number): Promise<boolean> {
+    const row = await this.db.get<{ status: string }>('SELECT status FROM operation WHERE id = ?', [id]);
+    if (!row) return false;
+    if (row.status !== 'draft') throw new Error('Só é possível excluir operações em rascunho.');
+    const res = await this.db.run("DELETE FROM operation WHERE id = ? AND status = 'draft'", [id]);
+    return res.changes > 0;
+  }
+
+  async exportStockRows(): Promise<
+    { code: string; description: string; quantity: number; unit: string; warehouseName: string; managed: boolean; sourceSheet: string; sourceRow: number | null }[]
+  > {
+    const rows = await this.db.all<{
+      code: string;
+      description: string;
+      quantity: number;
+      unit: string;
+      warehouse_name: string;
+      managed: number;
+      source_sheet: string;
+      source_row: number | null;
+    }>(
+      `SELECT si.code, si.description, si.quantity, si.unit, w.name AS warehouse_name, w.managed,
+              si.source_sheet, si.source_row
+       FROM stock_item si JOIN warehouse w ON w.id = si.warehouse_id`,
+    );
+    return rows.map((r) => ({
+      code: r.code,
+      description: r.description,
+      quantity: Number(r.quantity) || 0,
+      unit: r.unit ?? '',
+      warehouseName: r.warehouse_name,
+      managed: !!r.managed,
+      sourceSheet: r.source_sheet ?? '',
+      sourceRow: r.source_row ?? null,
+    }));
   }
 
   async addBackup(meta: { createdAt: string; reason: string; operationId: number | null; filePath: string }): Promise<number> {

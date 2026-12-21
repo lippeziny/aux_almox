@@ -116,6 +116,8 @@ export interface StockRow {
   quantity: number;
   unit: string;
   warehouseName: string;
+  sourceSheet?: string;
+  sourceRow?: number;
 }
 
 export interface SapRow {
@@ -151,6 +153,8 @@ export function extractStockRows(sheetRows: SheetRow[], mapping: ImportMapping):
       quantity: roundTo(qty, 6),
       unit,
       warehouseName: wh,
+      sourceSheet: mapping.sheetName,
+      sourceRow: r.rowNumber,
     });
   }
   return { rows, skipped };

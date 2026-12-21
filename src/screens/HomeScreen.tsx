@@ -3,23 +3,27 @@ import { StyleSheet, Text, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useRuntime } from '../services/RuntimeContext';
 import type { RootStackParamList } from '../navigation';
-import { BigButton, Card, Header, Reveal, Screen, SectionLabel, StatusBadge, TypeBadge } from '../ui/components';
+import { BigButton, Card, Dialog, Header, Reveal, Screen, SectionLabel, StatusBadge, TypeBadge } from '../ui/components';
 import { colors, mono, space } from '../theme';
 import { todayIso, formatDateTimeBr } from '../core/format';
-import { describeOperation } from '../services/operations';
+import { deleteDraftOperation, describeOperation } from '../services/operations';
 import type { Operation, OperationType } from '../core/types';
+import { displayName } from '../core/validation';
 import { useReloadOnFocus } from '../ui/hooks';
 import { Icon } from '../ui/icons';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 export function HomeScreen({ navigation }: Props) {
-  const { repo } = useRuntime();
+  const { repo, fs } = useRuntime();
   const [drafts, setDrafts] = useState<Operation[]>([]);
   const [stockCount, setStockCount] = useState(0);
   const [sapCount, setSapCount] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [creating, setCreating] = useState<OperationType | null>(null);
+  const [deleting, setDeleting] = useState<Operation | null>(null);
+  const [busyDelete, setBusyDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const [d, sc, sap] = await Promise.all([repo.listDrafts(), repo.countStockItems(), repo.countSapItems()]);
@@ -29,6 +33,20 @@ export function HomeScreen({ navigation }: Props) {
     setLoaded(true);
   }, [repo]);
   useReloadOnFocus(load);
+
+  const confirmDelete = async () => {
+    if (!deleting || busyDelete) return;
+    setBusyDelete(true);
+    try {
+      await deleteDraftOperation(repo, fs, deleting.id);
+      setDeleting(null);
+      await load();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyDelete(false);
+    }
+  };
 
   const start = async (type: OperationType) => {
     if (creating) return;
@@ -92,11 +110,7 @@ export function HomeScreen({ navigation }: Props) {
           </SectionLabel>
           {drafts.map((op, index) => (
             <Reveal key={op.id} delay={index * 45}>
-              <Card
-                onPress={() => navigation.navigate('Operation', { opId: op.id })}
-                accessibilityLabel={`Continuar rascunho de ${describeOperation(op)}`}
-                style={styles.draftCard}
-              >
+              <Card style={styles.draftCard}>
                 <View style={styles.draftTop}>
                   <TypeBadge type={op.type} />
                   <StatusBadge status={op.status} />
@@ -104,13 +118,27 @@ export function HomeScreen({ navigation }: Props) {
                 <Text style={styles.draftRoute}>{describeOperation(op)}</Text>
                 <Text style={styles.draftMeta}>
                   {op.itemCount ?? op.items.length} item(ns)
-                  {op.requesterName || op.clerkName ? ` · ${op.requesterName || op.clerkName}` : ''}
+                  {displayName(op) ? ` · ${displayName(op)}` : ''}
                 </Text>
                 <Text style={styles.draftTime}>Salvo em {formatDateTimeBr(op.updatedAt)}</Text>
-                <View style={styles.draftGo}>
-                  <Text style={styles.draftGoText}>Continuar</Text>
-                  <Icon name="arrow-right" size={22} color={colors.primary} />
-                </View>
+                <BigButton
+                  label="Continuar rascunho"
+                  icon="edit"
+                  rightIcon="arrow-right"
+                  variant="primary"
+                  onPress={() => navigation.navigate('Operation', { opId: op.id })}
+                  style={{ marginTop: space.sm }}
+                  accessibilityLabel={`Continuar rascunho de ${describeOperation(op)}`}
+                />
+                <BigButton
+                  label="Excluir rascunho"
+                  icon="trash"
+                  rightIcon={null}
+                  variant="secondary"
+                  onPress={() => setDeleting(op)}
+                  style={{ marginTop: space.sm }}
+                  accessibilityLabel={`Excluir rascunho de ${describeOperation(op)}`}
+                />
               </Card>
             </Reveal>
           ))}
@@ -133,7 +161,7 @@ export function HomeScreen({ navigation }: Props) {
       <Reveal delay={110}>
         <BigButton
           label="Nova transferência"
-          sublabel="Mover o saldo inteiro para outro depósito"
+          sublabel="Mover quantidade para depósito, obra ou centro de custo"
           icon="transfer"
           variant="dark"
           loading={creating === 'transfer'}
@@ -178,6 +206,28 @@ export function HomeScreen({ navigation }: Props) {
           testID="open-settings"
         />
       </Reveal>
+      <Dialog
+        visible={!!deleting}
+        title="Excluir rascunho"
+        message={`Apagar definitivamente o rascunho de ${deleting ? describeOperation(deleting) : ''}? Itens e assinaturas do rascunho serão removidos. O estoque não muda.`}
+        icon="trash"
+        confirmLabel={busyDelete ? 'Excluindo…' : 'Excluir rascunho'}
+        confirmVariant="danger"
+        cancelLabel="Manter"
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => {
+          if (!busyDelete) setDeleting(null);
+        }}
+      />
+      <Dialog
+        visible={!!deleteError}
+        title="Não foi possível excluir"
+        message={deleteError ?? ''}
+        icon="alert"
+        confirmLabel="Entendi"
+        hideCancel
+        onConfirm={() => setDeleteError(null)}
+      />
     </Screen>
   );
 }

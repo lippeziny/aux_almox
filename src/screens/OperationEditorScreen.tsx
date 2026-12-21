@@ -96,16 +96,17 @@ export function OperationEditorScreen({ navigation, route }: Props) {
   opRef.current = op;
   const searchSeq = useRef(0);
 
-  const activeWarehouses = useMemo(() => warehouses.filter((w) => w.active), [warehouses]);
+  const activeWarehouses = useMemo(() => warehouses.filter((w) => w.active && w.managed), [warehouses]);
 
   const load = useCallback(async () => {
-    const [o, w, cc] = await Promise.all([
+    const [o, w, cc, list] = await Promise.all([
       repo.getOperation(opId),
-      repo.listWarehouses(false),
+      repo.listWarehouses(false, true),
       repo.distinctCostCenters(8),
+      repo.listCostCenters(),
     ]);
     setWarehouses(w);
-    setCostCenters(cc);
+    setCostCenters(Array.from(new Set([...list.map((c) => c.name), ...cc])));
     if (!o) {
       setMissing(true);
       setLoading(false);
@@ -214,7 +215,8 @@ export function OperationEditorScreen({ navigation, route }: Props) {
   const chooseDestinationChip = (w: Warehouse) => {
     const current = opRef.current;
     if (!current) return;
-    const next: Operation = { ...current, destinationWarehouse: w.name };
+    const same = normalizeText(current.destinationWarehouse) === normalizeText(w.name);
+    const next: Operation = { ...current, destinationWarehouse: same ? '' : w.name };
     setOp(next);
     void saveOp(next);
   };
@@ -277,7 +279,7 @@ export function OperationEditorScreen({ navigation, route }: Props) {
         position: 0,
         code: r.code,
         description: r.description,
-        quantity: current.type === 'transfer' ? balance : 1,
+        quantity: 1,
         unit: r.unit || 'UN',
         costCenter: lastItem?.costCenter ?? '',
         application: '',
@@ -314,7 +316,7 @@ export function OperationEditorScreen({ navigation, route }: Props) {
     const it = current.items[index];
     if (!it) return;
     let balance: number | null = null;
-    if (current.type === 'withdrawal' && it.warehouseId !== null) {
+    if ((current.type === 'withdrawal' || current.type === 'transfer') && it.warehouseId !== null) {
       try {
         const entries = await repo.getStockEntries([it.code]);
         balance = entries.find((e) => e.warehouseId === it.warehouseId)?.quantity ?? null;
@@ -343,6 +345,17 @@ export function OperationEditorScreen({ navigation, route }: Props) {
     void saveOp(next);
   };
 
+  const applyCenterToAll = (center: string) => {
+    const current = opRef.current;
+    if (!current) return;
+    const items = current.items.map((it) => ({ ...it, costCenter: center }));
+    const next: Operation = { ...current, items };
+    setOp(next);
+    setEditor(null);
+    void saveOp(next);
+    notify('Centro de custo / obra aplicado a todas as linhas.', 'info');
+  };
+
   const confirmDelete = () => {
     const current = opRef.current;
     const idx = deleteIndex;
@@ -358,6 +371,15 @@ export function OperationEditorScreen({ navigation, route }: Props) {
   const goClosing = async () => {
     const current = opRef.current;
     if (!current || finishing) return;
+    if (
+      current.type === 'transfer' &&
+      current.items.length > 0 &&
+      !current.destinationWarehouse.trim() &&
+      !current.items.some((it) => it.costCenter.trim())
+    ) {
+      notify('Informe o centro de custo/obra ou o depósito destino.', 'warn');
+      return;
+    }
     setFinishing(true);
     try {
       await saveOp(current);
@@ -517,8 +539,19 @@ export function OperationEditorScreen({ navigation, route }: Props) {
 
           {isTransfer ? (
             <View style={styles.block}>
-              <Text style={styles.blockLabel}>Depósito de destino *</Text>
+              <Text style={styles.blockLabel}>Depósito destino (opcional)</Text>
               <View style={styles.wrapRow}>
+                <Chip
+                  label="Sem depósito destino"
+                  selected={!op.destinationWarehouse.trim()}
+                  onPress={() => {
+                    const current = opRef.current;
+                    if (!current) return;
+                    const next: Operation = { ...current, destinationWarehouse: '' };
+                    setOp(next);
+                    void saveOp(next);
+                  }}
+                />
                 {activeWarehouses
                   .filter((w) => normalizeText(w.name) !== normalizeText(op.originWarehouse))
                   .map((w) => (
@@ -531,12 +564,12 @@ export function OperationEditorScreen({ navigation, route }: Props) {
                   ))}
               </View>
               <Field
-                label="Ou digite outro destino"
+                label="Ou digite outro destino (opcional)"
                 value={op.destinationWarehouse}
                 onChangeText={(t) => patchLocal({ destinationWarehouse: t })}
                 onBlur={persistCurrent}
-                placeholder="Ex.: OFICINA, FORA DA EMPRESA…"
-                hint="Pode ser qualquer nome, inclusive um destino fora da empresa."
+                placeholder="Ex.: OFICINA, FORA DA EMPRESA… (ou deixe vazio)"
+                hint="Depósito sob sua responsabilidade recebe o saldo. Outro nome é destino fora do controle e só baixa na origem. Para salvar, informe centro de custo/obra ou depósito destino."
                 autoCapitalize="characters"
               />
             </View>
@@ -781,7 +814,7 @@ export function OperationEditorScreen({ navigation, route }: Props) {
           sapHint={editor.sapHint}
           isEdit={editor.index !== null}
           costCenters={costCenters}
-          previousCostCenter={editor.index === null ? lastItem?.costCenter ?? '' : ''}
+          previousCostCenter={editor.index === null ? lastItem?.costCenter ?? '' : op.items[editor.index - 1]?.costCenter ?? ''}
           warehouseName={
             editor.draft.warehouseId !== null
               ? warehouses.find((w) => w.id === editor.draft.warehouseId)?.name ?? ''
@@ -789,6 +822,7 @@ export function OperationEditorScreen({ navigation, route }: Props) {
           }
           onCancel={() => setEditor(null)}
           onConfirm={submitEditor}
+          onApplyAll={applyCenterToAll}
         />
       ) : null}
 
@@ -836,6 +870,7 @@ interface ItemEditorProps {
   warehouseName: string;
   onCancel: () => void;
   onConfirm: (item: OperationItem) => void;
+  onApplyAll: (center: string) => void;
 }
 
 function ItemEditorModal({
@@ -849,15 +884,14 @@ function ItemEditorModal({
   warehouseName,
   onCancel,
   onConfirm,
+  onApplyAll,
 }: ItemEditorProps) {
   const isManifest = type === 'manifest';
   const isTransfer = type === 'transfer';
   const isWithdrawal = type === 'withdrawal';
   const isManual = draft.source === 'manual';
 
-  const [qtyText, setQtyText] = useState(
-    isTransfer ? formatNumberBr(draft.quantity, 3) : formatNumberBr(draft.quantity, 3),
-  );
+  const [qtyText, setQtyText] = useState(formatNumberBr(draft.quantity, 3));
   const [priceText, setPriceText] = useState(
     draft.unitPrice !== null && draft.unitPrice !== undefined ? formatNumberBr(draft.unitPrice, 2) : '',
   );
@@ -868,10 +902,10 @@ function ItemEditorModal({
   const [code, setCode] = useState(draft.code ?? '');
   const [tried, setTried] = useState(false);
 
-  const qty = isTransfer ? draft.quantity : parseQuantity(qtyText);
+  const qty = parseQuantity(qtyText);
   const price = isManifest ? (priceText.trim() ? parseMoney(priceText) : null) : null;
   const balanceError =
-    isWithdrawal && balance !== null && qty !== null && qty > balance + 1e-9
+    (isWithdrawal || isTransfer) && balance !== null && qty !== null && qty > balance + 1e-9
       ? `Quantidade maior que o saldo disponível (${formatNumberBr(balance, 3)} ${draft.unit || unit}).`
       : null;
   const qtyError = qty === null || !(qty > 0) ? 'Informe uma quantidade maior que zero.' : null;
@@ -908,7 +942,7 @@ function ItemEditorModal({
         ? 'Item digitado à mão'
         : `Item do estoque local${warehouseName ? ` · ${warehouseName}` : ''}`
     : isTransfer
-      ? `Saldo inteiro no depósito de origem: ${formatNumberBr(balance ?? draft.quantity, 3)} ${draft.unit || unit}`
+      ? `Saldo disponível no depósito de origem: ${formatNumberBr(balance ?? draft.quantity, 3)} ${draft.unit || unit}`
       : `Saldo disponível: ${balance !== null ? `${formatNumberBr(balance, 3)} ${draft.unit || unit}` : `não encontrado no depósito ${warehouseName || originNameFallback(draft)}`}`;
 
   return (
@@ -945,19 +979,7 @@ function ItemEditorModal({
               </View>
             )}
 
-            {isTransfer ? (
-              <View style={styles.block}>
-                <Text style={styles.blockLabel}>Quantidade (saldo inteiro)</Text>
-                <View style={styles.fixedQty}>
-                  <Text style={styles.fixedQtyText}>
-                    {formatNumberBr(draft.quantity, 3)} {draft.unit || unit}
-                  </Text>
-                </View>
-                <Text style={styles.hint}>
-                  Transferência é sempre do item inteiro na Fase 1; a quantidade não é editável.
-                </Text>
-              </View>
-            ) : (
+            {!isManifest ? (
               <Field
                 label="Quantidade *"
                 value={qtyText}
@@ -965,14 +987,14 @@ function ItemEditorModal({
                 keyboardType="decimal-pad"
                 error={tried && !balanceError ? qtyError : null}
                 hint={
-                  isWithdrawal && balance !== null
+                  (isWithdrawal || isTransfer) && balance !== null
                     ? `Saldo disponível: ${formatNumberBr(balance, 3)} ${draft.unit || unit}. Use até 3 casas decimais.`
                     : 'Use até 3 casas decimais (ex.: 1,5).'
                 }
                 style={styles.qtyInput}
                 accessibilityLabel="Quantidade"
               />
-            )}
+            ) : null}
 
             {balanceError ? (
               <View style={styles.bigWarning} accessibilityLiveRegion="polite">
@@ -1017,14 +1039,16 @@ function ItemEditorModal({
             ) : null}
 
             <Field
-              label="Centro de custo"
+              label={isManifest ? 'Centro de custo' : 'Centro de custo / obra'}
               value={costCenter}
               onChangeText={setCostCenter}
-              placeholder={isWithdrawal ? 'Ex.: CC-10' : 'Opcional'}
+              placeholder={isManifest ? 'Opcional' : 'Ex.: Obra Norte ou 29.10.38'}
               hint={
-                isWithdrawal
-                  ? 'Toque em um valor já usado ou digite um novo.'
-                  : 'Opcional. Aparece na coluna Centro de custo do formulário.'
+                isTransfer
+                  ? 'Obrigatório se não houver depósito destino. Toque em uma sugestão ou digite um nome livre.'
+                  : isWithdrawal
+                    ? 'Toque em uma obra/centro de custo cadastrado ou digite um nome livre.'
+                    : 'Opcional. Aparece na coluna Centro de custo do formulário.'
               }
             />
             {centers.length > 0 ? (
@@ -1040,15 +1064,26 @@ function ItemEditorModal({
                 ))}
               </ScrollView>
             ) : null}
+            {!isManifest && isEdit && costCenter.trim() && costCenter.trim() !== draft.costCenter ? (
+              <BigButton
+                label="Aplicar a todas as linhas"
+                sublabel={`Usar "${costCenter.trim()}" em todos os itens da operação`}
+                icon="check"
+                rightIcon={null}
+                variant="secondary"
+                onPress={() => onApplyAll(costCenter.trim())}
+                style={{ marginBottom: space.md }}
+              />
+            ) : null}
 
             <Field
               label="Aplicação"
               value={application}
               onChangeText={setApplication}
-              placeholder={isTransfer ? 'Opcional (padrão: Transf. para <destino>)' : 'Opcional'}
+              placeholder={isTransfer ? 'Opcional (padrão: Dep. destino: <destino>)' : 'Opcional'}
               hint={
                 isTransfer
-                  ? 'Se ficar vazia, o formulário escreve “Transf. para <destino>”.'
+                  ? 'Se ficar vazia e houver depósito destino, o formulário escreve “Dep. destino: <destino>”.'
                   : 'Opcional. Aparece na coluna Aplicação do formulário.'
               }
             />

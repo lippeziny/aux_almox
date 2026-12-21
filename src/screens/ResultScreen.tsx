@@ -6,7 +6,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useRuntime } from '../services/RuntimeContext';
 import type { RootStackParamList } from '../navigation';
 import { ValidationError, confirmSentPrinted, describeOperation } from '../services/operations';
-import { nameFields, totalValue } from '../core/validation';
+import { nameFields, requesterDisplay, totalValue } from '../core/validation';
 import { formatDateTimeBr, formatMoneyBr, formatNumberBr, isoToBr } from '../core/format';
 import {
   BigButton,
@@ -287,17 +287,41 @@ export function ResultScreen({ navigation, route }: Props) {
             {op.items.length} item(ns)
             {isManifest ? ` · Valor total ${formatMoneyBr(total)}` : ''}
           </Text>
-          {fields.map((f) => {
-            const value = (op[f.nameKey] ?? '').trim();
-            if (!value) return null;
-            return (
-              <Text key={f.nameKey} style={styles.nameLine}>
-                <Text style={styles.nameLabel}>{f.label}: </Text>
-                {value}
-                {op.signatures[f.sigKey] ? '  ·  assinado' : ''}
-              </Text>
-            );
-          })}
+          {isManifest
+            ? fields.map((f) => {
+                const value = (op[f.nameKey] ?? '').trim();
+                if (!value) return null;
+                return (
+                  <Text key={f.nameKey} style={styles.nameLine}>
+                    <Text style={styles.nameLabel}>{f.label}: </Text>
+                    {value}
+                    {op.signatures[f.sigKey] ? '  ·  assinado' : ''}
+                  </Text>
+                );
+              })
+            : (
+              <>
+                {op.requesterMode === 'signature' || op.requesterSignature ? (
+                  <Text style={styles.nameLine}>
+                    <Text style={styles.nameLabel}>Solicitante: </Text>
+                    {op.requesterSignature || op.signatures.requester ? 'assinatura na tela' : 'sem assinatura'}
+                  </Text>
+                ) : requesterDisplay(op) ? (
+                  <Text style={styles.nameLine}>
+                    <Text style={styles.nameLabel}>Solicitante: </Text>
+                    {requesterDisplay(op)}
+                  </Text>
+                ) : null}
+                <Text style={styles.nameLine}>
+                  <Text style={styles.nameLabel}>Autorizada por: </Text>
+                  {op.signatures.authorizer ? 'assinado' : 'sem assinatura'}
+                </Text>
+                <Text style={styles.nameLine}>
+                  <Text style={styles.nameLabel}>Almoxarife: </Text>
+                  {op.signatures.clerk ? 'assinado' : 'sem assinatura'}
+                </Text>
+              </>
+            )}
         </Card>
 
         {finalized ? (

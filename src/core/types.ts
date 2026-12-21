@@ -4,11 +4,18 @@ export type ItemSource = 'stock' | 'sap' | 'manual';
 export type SignatureKey = 'requester' | 'authorizer' | 'clerk';
 export type ImportKind = 'stock' | 'sap';
 export type TemplateKind = 'requisition' | 'manifest';
+export type RequesterMode = 'signature' | 'cost_center' | 'text';
 
 export interface Warehouse {
   id: number;
   name: string;
   active: boolean;
+  managed: boolean;
+}
+
+export interface CostCenter {
+  id: number;
+  name: string;
 }
 
 export interface StockItem {
@@ -28,6 +35,8 @@ export interface StockEntry {
   quantity: number;
   unit: string;
   warehouseId: number;
+  sourceSheet?: string;
+  sourceRow?: number | null;
 }
 
 export interface SapItem {
@@ -45,6 +54,7 @@ export interface ImportLog {
   importedAt: string;
   columnMappingJson: string;
   rowCount: number;
+  originalFilePath?: string | null;
 }
 
 export interface ImportMapping {
@@ -104,6 +114,9 @@ export interface Operation {
   requesterName: string;
   authorizerName: string;
   clerkName: string;
+  requesterMode?: RequesterMode | '';
+  requesterText?: string;
+  requesterSignature?: string | null;
   signatures: OperationSignatures;
   generatedFilePath: string | null;
   stockApplied: boolean;

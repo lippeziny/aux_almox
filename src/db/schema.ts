@@ -110,6 +110,23 @@ CREATE TABLE IF NOT EXISTS setting (
 );
 `,
   },
+  {
+    version: 2,
+    name: 'phase-1-1-managed-cost-centers',
+    sql: `
+ALTER TABLE warehouse ADD COLUMN managed INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS cost_center (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+ALTER TABLE stock_item ADD COLUMN source_sheet TEXT NOT NULL DEFAULT '';
+ALTER TABLE stock_item ADD COLUMN source_row INTEGER;
+ALTER TABLE import_log ADD COLUMN original_file_path TEXT;
+ALTER TABLE operation ADD COLUMN requester_mode TEXT NOT NULL DEFAULT '';
+ALTER TABLE operation ADD COLUMN requester_text TEXT NOT NULL DEFAULT '';
+ALTER TABLE operation ADD COLUMN requester_signature TEXT;
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

@@ -84,6 +84,7 @@ interface LoadedFile {
   fileName: string;
   reader: WorkbookReader;
   sheets: string[];
+  bytes: Uint8Array;
 }
 
 interface BusyState {
@@ -186,6 +187,8 @@ export function ImportScreen({ navigation, route }: Props) {
   const [confirmReplace, setConfirmReplace] = useState(false);
   const [result, setResult] = useState<{ title: string; message: string } | null>(null);
   const [errorDialog, setErrorDialog] = useState<{ title: string; message: string } | null>(null);
+  const [initialManaged, setInitialManaged] = useState<Record<string, boolean>>({});
+  const [managedOverrides, setManagedOverrides] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async () => {
     setExistingStock(await repo.countStockItems());
@@ -275,7 +278,12 @@ export function ImportScreen({ navigation, route }: Props) {
       setConfigs(nextConfigs);
       setActiveKind(kinds[0]);
       setRowsVersion((v) => v + 1);
-      setLoadedFile({ fileName: asset.name || 'planilha.xlsx', reader, sheets });
+      const whs = await repo.listWarehouses(false);
+      const initial: Record<string, boolean> = {};
+      for (const w of whs) initial[w.name.trim().toLowerCase()] = w.managed;
+      setInitialManaged(initial);
+      setManagedOverrides({});
+      setLoadedFile({ fileName: asset.name || 'planilha.xlsx', reader, sheets, bytes });
     } catch (err) {
       setErrorDialog({
         title: 'Não foi possível ler a planilha',
@@ -363,7 +371,40 @@ export function ImportScreen({ navigation, route }: Props) {
   }, [loadedFile, configs, activeKind, rowsVersion]);
   const activeHeaders = loadedFile ? headerLabels(activeRows, activeConfig.headerRow) : [];
   const activeEval = evaluate(activeKind);
-  const allReady = !!loadedFile && kinds.every((k) => evaluate(k).canImport);
+  const isManagedName = (name: string): boolean => {
+    const key = name.trim().toLowerCase();
+    return managedOverrides[key] ?? initialManaged[key] ?? true;
+  };
+
+  const stockWarehouseCounts = useMemo(() => {
+    if (!loadedFile || !configs.stock.sheetName) return [] as { name: string; count: number }[];
+    const cfg = configs.stock;
+    const full: ImportMapping = {
+      sheetName: cfg.sheetName,
+      headerRow: cfg.headerRow,
+      code: cfg.mapping.code ?? -1,
+      description: cfg.mapping.description ?? -1,
+      quantity: cfg.mapping.quantity ?? null,
+      warehouse: cfg.mapping.warehouse ?? null,
+      unit: cfg.mapping.unit,
+      price: cfg.mapping.price,
+    };
+    if (mappingIssues(full, 'stock').length > 0) return [] as { name: string; count: number }[];
+    try {
+      const rows = rowsCache.current.get(cfg.sheetName) ?? [];
+      const res = extractStockRows(rows, full);
+      const counts = new Map<string, number>();
+      for (const r of res.rows) counts.set(r.warehouseName, (counts.get(r.warehouseName) ?? 0) + 1);
+      return Array.from(counts.entries())
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+    } catch {
+      return [] as { name: string; count: number }[];
+    }
+  }, [loadedFile, configs.stock, rowsVersion]);
+
+  const managedOk = !kinds.includes('stock') || stockWarehouseCounts.some((w) => isManagedName(w.name));
+  const allReady = !!loadedFile && kinds.every((k) => evaluate(k).canImport) && managedOk;
 
   const headerCandidates = useMemo(() => {
     const first = activeRows.slice(0, 8);
@@ -397,6 +438,10 @@ export function ImportScreen({ navigation, route }: Props) {
         if (stockExtract.rows.length === 0) {
           throw new Error('Nenhuma linha válida de estoque encontrada com este mapeamento.');
         }
+        const names = Array.from(new Set(stockExtract.rows.map((r) => r.warehouseName)));
+        if (!names.some((n) => isManagedName(n))) {
+          throw new Error('Marque ao menos um depósito sob sua responsabilidade.');
+        }
       }
       if (kinds.includes('sap')) {
         setProgress(0.35);
@@ -413,7 +458,7 @@ export function ImportScreen({ navigation, route }: Props) {
       let sapMsg = '';
 
       if (stockExtract) {
-        const stockCount = await repo.countStockItems();
+        const stockCount = await repo.countStockItems(false);
         if (stockCount > 0) {
           setProgress(0.5);
           setProgressLabel('Criando backup do estoque atual…');
@@ -424,7 +469,17 @@ export function ImportScreen({ navigation, route }: Props) {
         setProgressLabel(`Importando ${stockExtract.rows.length} itens do estoque…`);
         await new Promise((r) => setTimeout(r, 20));
         const mappingJson = JSON.stringify(evals.stock!.full);
-        const saved = await repo.replaceStock(stockExtract.rows, { fileName: loadedFile.fileName, mappingJson });
+        const originalFilePath = `imports/stock_original_${Date.now()}.xlsx`;
+        await fs.write(originalFilePath, loadedFile.bytes);
+        const managedNames = Array.from(new Set(stockExtract.rows.map((r) => r.warehouseName))).filter((n) =>
+          isManagedName(n),
+        );
+        const saved = await repo.replaceStock(stockExtract.rows, {
+          fileName: loadedFile.fileName,
+          mappingJson,
+          originalFilePath,
+          managedNames,
+        });
         await repo.setSetting('import_mapping_stock', mappingJson);
         stockMsg =
           `${saved.imported} itens em ${saved.warehouses} depósito(s) foram importados.` +
@@ -465,6 +520,7 @@ export function ImportScreen({ navigation, route }: Props) {
   const requestImport = async () => {
     if (!loadedFile || importing || busy || picking) return;
     if (!kinds.every((k) => evaluate(k).canImport)) return;
+    if (kinds.includes('stock') && !managedOk) return;
     if (kinds.includes('stock')) {
       const count = await repo.countStockItems();
       setExistingStock(count);
@@ -738,8 +794,83 @@ export function ImportScreen({ navigation, route }: Props) {
               })}
             </Card>
 
+            {isStock ? (
+              <Card style={styles.card}>
+                <Text style={styles.stepTitle}>{5 + stepOffset}. Depósitos sob responsabilidade</Text>
+                <Text style={styles.help}>
+                  Marque os depósitos que ficam sob sua responsabilidade. Só eles aparecem na busca e nas
+                  operações. A seleção é lembrada na próxima importação e pode ser alterada em Configurações.
+                </Text>
+                {stockWarehouseCounts.length === 0 ? (
+                  <Text style={styles.help}>Conclua o mapeamento das colunas para listar os depósitos.</Text>
+                ) : (
+                  <>
+                    <View style={styles.kindTabs}>
+                      <Chip
+                        label="Marcar todos"
+                        onPress={() => {
+                          const next: Record<string, boolean> = {};
+                          for (const w of stockWarehouseCounts) next[w.name.trim().toLowerCase()] = true;
+                          setManagedOverrides(next);
+                        }}
+                      />
+                      <Chip
+                        label="Desmarcar todos"
+                        onPress={() => {
+                          const next: Record<string, boolean> = {};
+                          for (const w of stockWarehouseCounts) next[w.name.trim().toLowerCase()] = false;
+                          setManagedOverrides(next);
+                        }}
+                      />
+                    </View>
+                    <View style={styles.headerList}>
+                      {stockWarehouseCounts.map((w) => {
+                        const selected = isManagedName(w.name);
+                        return (
+                          <Pressable
+                            key={w.name}
+                            onPress={() =>
+                              setManagedOverrides((prev) => ({
+                                ...prev,
+                                [w.name.trim().toLowerCase()]: !selected,
+                              }))
+                            }
+                            accessibilityRole="checkbox"
+                            accessibilityState={{ checked: selected }}
+                            accessibilityLabel={`${w.name}, ${w.count} itens`}
+                            style={({ pressed }) => [
+                              styles.headerRow,
+                              selected && styles.headerRowSelected,
+                              pressed && { opacity: 0.85 },
+                            ]}
+                          >
+                            <View style={[styles.rowNum, selected && styles.rowNumSelected]}>
+                              <Icon
+                                name={selected ? 'check' : 'box'}
+                                size={20}
+                                color={selected ? colors.white : colors.ink}
+                              />
+                            </View>
+                            <Text style={[styles.headerRowText, selected && styles.headerRowTextSelected]}>
+                              {w.name}
+                            </Text>
+                            <Text style={[styles.headerRowText, selected && styles.headerRowTextSelected, { flex: 0 }]}>
+                              {w.count} {w.count === 1 ? 'item' : 'itens'}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    {!managedOk ? (
+                      <Text style={styles.kindIssue}>Marque ao menos um depósito sob sua responsabilidade.</Text>
+                    ) : null}
+                  </>
+                )}
+              </Card>
+            ) : null}
+
             <Card style={styles.card}>
-              <Text style={styles.stepTitle}>{5 + stepOffset}. Prévia</Text>
+              <Text style={styles.stepTitle}>{(isStock ? 6 : 5) + stepOffset}. Prévia</Text>
               {activeEval.blocking.length > 0 ? (
                 <View style={styles.issueBox} accessibilityLiveRegion="polite">
                   {activeEval.blocking.map((msg) => (
