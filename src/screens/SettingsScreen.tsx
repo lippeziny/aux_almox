@@ -193,17 +193,17 @@ O arquivo fica guardado na pasta de backup do app (backups/estoque).`,
             testID="open-warehouses"
           />
           <BigButton
-            label="Obras e centros de custo"
-            sublabel="Nomes sugeridos nas linhas das operações"
+            label="Obras, centros de custo e depósitos"
+            sublabel="Organize obras, centros de custo e depósitos ligados"
             icon="doc"
             variant="secondary"
-            onPress={() => navigation.navigate('CostCenters')}
+            onPress={() => navigation.navigate('Sites')}
             style={styles.rowBtn}
             testID="open-cost-centers"
           />
           <BigButton
             label="Modelos Excel"
-            sublabel="Restaurar ou substituir os modelos dos formulários"
+            sublabel="Modelos com etiquetas, exemplos e restaurar padrão"
             icon="doc"
             variant="secondary"
             onPress={() => navigation.navigate('Templates')}

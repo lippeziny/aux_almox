@@ -1,4 +1,5 @@
 import { isoToBr, roundTo } from '../format';
+import { analyzeTemplate, defaultHeaderValues, fillTemplate } from './labels';
 import type { TemplateKind } from '../types';
 import {
   assembleWorkbook,
@@ -115,7 +116,7 @@ export interface RequisitionData {
   issueDate?: Date;
   items: RequisitionItem[];
   requester: string;
-  requesterMode?: 'signature' | 'cost_center' | 'text' | '';
+  requesterMode?: 'signature' | 'cost_center' | 'site' | 'text' | '';
   authorizer: string;
   clerk: string;
   requesterSignature?: Uint8Array | null;
@@ -186,6 +187,31 @@ function addWrapToStyle(stylesXml: string, styleIndex: number): string {
 
 export function generateManifest(template: Uint8Array, data: ManifestData): GeneratedDocument {
   if (!data.items || data.items.length === 0) throw new Error('Nenhum item para gerar o romaneio');
+  if (analyzeTemplate(template).recognized.length > 0) {
+    const bytes = fillTemplate(template, {
+      date: data.date,
+      originWarehouse: data.issueWarehouse,
+      destinationWarehouse: data.destinationWarehouse,
+      requesterName: data.receivedBy,
+      requesterMode: 'text',
+      requesterText: data.receivedBy,
+      requesterSignature: data.receivedBySignature ?? null,
+      authorizerName: '',
+      clerkName: data.deliveredBy,
+      clerkSignature: data.deliveredBySignature ?? null,
+      items: data.items.map((it) => ({
+        code: '',
+        description: it.description,
+        quantity: it.quantity,
+        unit: it.unit,
+        costCenter: '',
+        application: '',
+        unitPrice: it.unitPrice,
+      })),
+      headerValues: defaultHeaderValues('manifest'),
+    });
+    return { bytes, pages: 1 };
+  }
   const m = MANIFEST_MAPPING;
   let extraForPrint = 0;
 
@@ -268,6 +294,32 @@ export function generateManifest(template: Uint8Array, data: ManifestData): Gene
 
 export function generateRequisition(template: Uint8Array, data: RequisitionData): GeneratedDocument {
   if (!data.items || data.items.length === 0) throw new Error('Nenhum item para gerar a requisição');
+  if (analyzeTemplate(template).recognized.length > 0) {
+    const mode = data.requesterMode || (data.requesterSignature && data.requesterSignature.length > 0 ? 'signature' : 'text');
+    const bytes = fillTemplate(template, {
+      date: data.date,
+      issueDate: data.issueDate,
+      requesterName: data.requester,
+      requesterMode: mode,
+      requesterText: data.requester,
+      requesterSignature: data.requesterSignature ?? null,
+      authorizerName: data.authorizer,
+      authorizerSignature: data.authorizerSignature ?? null,
+      clerkName: data.clerk,
+      clerkSignature: data.clerkSignature ?? null,
+      items: data.items.map((it) => ({
+        code: it.code,
+        description: it.description,
+        quantity: it.quantity,
+        unit: it.unit,
+        costCenter: it.costCenter,
+        application: it.application,
+        unitPrice: null,
+      })),
+      headerValues: defaultHeaderValues('requisition', data.issueDate),
+    });
+    return { bytes, pages: 1 };
+  }
   const m = REQUISITION_MAPPING;
 
   const result = assembleWorkbook(template, {

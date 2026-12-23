@@ -1,6 +1,7 @@
 import type { SqlDb, SqlParam } from './sql';
 import type {
   CostCenter,
+  CustomTemplate,
   DocTemplate,
   ImportKind,
   ImportLog,
@@ -14,6 +15,7 @@ import type {
   RequesterMode,
   SapItem,
   SearchResult,
+  Site,
   StockBackup,
   StockEffect,
   StockEntry,
@@ -44,6 +46,7 @@ export interface OperationPatch {
   status?: OperationStatus;
   operationDate?: string;
   originWarehouse?: string;
+  originScope?: string;
   destinationWarehouse?: string;
   requesterName?: string;
   requesterMode?: RequesterMode | '';
@@ -52,6 +55,7 @@ export interface OperationPatch {
   authorizerName?: string;
   clerkName?: string;
   signatures?: OperationSignatures;
+  headerSnapshotJson?: string;
   generatedFilePath?: string | null;
   stockApplied?: boolean;
   stockEffect?: StockEffect | null;
@@ -75,6 +79,7 @@ interface OperationRow {
   status: OperationStatus;
   operation_date: string;
   origin_warehouse: string;
+  origin_scope?: string;
   destination_warehouse: string;
   requester_name: string;
   requester_mode?: string;
@@ -83,6 +88,7 @@ interface OperationRow {
   authorizer_name: string;
   clerk_name: string;
   signatures: string;
+  header_snapshot_json?: string;
   generated_file_path: string | null;
   stock_applied: number;
   stock_effect_json: string | null;
@@ -124,6 +130,7 @@ function mapOperation(row: OperationRow, items: OperationItem[]): Operation {
     status: row.status,
     operationDate: row.operation_date,
     originWarehouse: row.origin_warehouse ?? '',
+    originScope: row.origin_scope ?? 'all',
     destinationWarehouse: row.destination_warehouse ?? '',
     requesterName: row.requester_name ?? '',
     requesterMode: (row.requester_mode as RequesterMode | '' | undefined) ?? '',
@@ -132,6 +139,7 @@ function mapOperation(row: OperationRow, items: OperationItem[]): Operation {
     authorizerName: row.authorizer_name ?? '',
     clerkName: row.clerk_name ?? '',
     signatures: parseJson<OperationSignatures>(row.signatures, {}),
+    headerSnapshotJson: row.header_snapshot_json ?? '',
     generatedFilePath: row.generated_file_path,
     stockApplied: !!row.stock_applied,
     stockEffect: parseJson<StockEffect | null>(row.stock_effect_json, null),
@@ -160,8 +168,22 @@ function mapOperationItem(row: OperationItemRow): OperationItem {
   };
 }
 
-function mapWarehouse(row: { id: number; name: string; active: number; managed: number }): Warehouse {
-  return { id: row.id, name: row.name, active: !!row.active, managed: !!row.managed };
+function mapWarehouse(row: {
+  id: number;
+  name: string;
+  active: number;
+  managed: number;
+  site_id?: number | null;
+  source?: string;
+}): Warehouse {
+  return {
+    id: row.id,
+    name: row.name,
+    active: !!row.active,
+    managed: !!row.managed,
+    siteId: row.site_id === null || row.site_id === undefined ? null : Number(row.site_id),
+    source: row.source === 'manual' ? 'manual' : 'imported',
+  };
 }
 
 const OP_SELECT = `SELECT o.*, (SELECT COUNT(*) FROM operation_item oi WHERE oi.operation_id = o.id) AS item_count FROM operation o`;
@@ -185,14 +207,14 @@ export class Repo {
     const where = conds.length ? ` WHERE ${conds.join(' AND ')}` : '';
     const order = activeOnly ? 'name COLLATE NOCASE' : 'active DESC, name COLLATE NOCASE';
     const rows = await this.db.all<{ id: number; name: string; active: number; managed: number }>(
-      `SELECT id, name, active, managed FROM warehouse${where} ORDER BY ${order}`,
+      `SELECT id, name, active, managed, site_id, source FROM warehouse${where} ORDER BY ${order}`,
     );
     return rows.map(mapWarehouse);
   }
 
   async getWarehouse(id: number): Promise<Warehouse | null> {
     const row = await this.db.get<{ id: number; name: string; active: number; managed: number }>(
-      'SELECT id, name, active, managed FROM warehouse WHERE id = ?',
+      'SELECT id, name, active, managed, site_id, source FROM warehouse WHERE id = ?',
       [id],
     );
     return row ? mapWarehouse(row) : null;
@@ -202,7 +224,7 @@ export class Repo {
     const clean = (name ?? '').trim();
     if (!clean) return null;
     const row = await this.db.get<{ id: number; name: string; active: number; managed: number }>(
-      'SELECT id, name, active, managed FROM warehouse WHERE name = ? COLLATE NOCASE',
+      'SELECT id, name, active, managed, site_id, source FROM warehouse WHERE name = ? COLLATE NOCASE',
       [clean],
     );
     return row ? mapWarehouse(row) : null;
@@ -212,31 +234,104 @@ export class Repo {
     await this.db.run('UPDATE warehouse SET managed = ? WHERE id = ?', [managed ? 1 : 0, id]);
   }
 
-  async listCostCenters(): Promise<CostCenter[]> {
-    const rows = await this.db.all<{ id: number; name: string }>(
-      'SELECT id, name FROM cost_center ORDER BY name COLLATE NOCASE',
+  async addWarehouse(name: string, input: { siteId?: number | null; managed?: boolean; active?: boolean } = {}): Promise<Warehouse> {
+    const clean = (name ?? '').trim();
+    if (!clean) throw new Error('Informe o nome do depósito.');
+    const dup = await this.db.get<{ id: number }>('SELECT id FROM warehouse WHERE name = ? COLLATE NOCASE', [clean]);
+    if (dup) throw new Error('Já existe um depósito com esse nome.');
+    const res = await this.db.run(
+      "INSERT INTO warehouse (name, active, managed, site_id, source) VALUES (?, ?, ?, ?, 'manual')",
+      [clean, input.active === false ? 0 : 1, input.managed ? 1 : 0, input.siteId ?? null],
     );
-    return rows;
+    return { id: res.lastInsertRowId, name: clean, active: input.active !== false, managed: !!input.managed, siteId: input.siteId ?? null, source: 'manual' };
+  }
+
+  async setWarehouseSite(id: number, siteId: number | null): Promise<void> {
+    await this.db.run('UPDATE warehouse SET site_id = ? WHERE id = ?', [siteId, id]);
+  }
+
+  async listSites(): Promise<Site[]> {
+    return this.db.all<Site>('SELECT id, name FROM site ORDER BY name COLLATE NOCASE');
+  }
+
+  async addSite(name: string): Promise<Site> {
+    const clean = (name ?? '').trim();
+    if (!clean) throw new Error('Informe o nome da obra.');
+    const dup = await this.db.get<{ id: number }>('SELECT id FROM site WHERE name = ? COLLATE NOCASE', [clean]);
+    if (dup) throw new Error('Já existe uma obra com esse nome.');
+    const res = await this.db.run('INSERT INTO site (name) VALUES (?)', [clean]);
+    return { id: res.lastInsertRowId, name: clean };
+  }
+
+  async renameSite(id: number, name: string): Promise<void> {
+    const clean = (name ?? '').trim();
+    if (!clean) throw new Error('Informe o nome da obra.');
+    const dup = await this.db.get<{ id: number }>('SELECT id FROM site WHERE name = ? COLLATE NOCASE AND id <> ?', [clean, id]);
+    if (dup) throw new Error('Já existe uma obra com esse nome.');
+    await this.db.run('UPDATE site SET name = ? WHERE id = ?', [clean, id]);
+  }
+
+  async deleteSite(id: number): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.run('UPDATE cost_center SET site_id = NULL WHERE site_id = ?', [id]);
+      await tx.run('UPDATE warehouse SET site_id = NULL WHERE site_id = ?', [id]);
+      await tx.run('DELETE FROM site WHERE id = ?', [id]);
+    });
+  }
+
+  async listCostCenters(): Promise<CostCenter[]> {
+    const rows = await this.db.all<{ id: number; code: string; name: string; description: string; site_id: number | null; site_name: string | null }>(
+      "SELECT c.id, c.code, c.name, c.description, c.site_id, s.name AS site_name FROM cost_center c LEFT JOIN site s ON s.id = c.site_id ORDER BY COALESCE(s.name, '') COLLATE NOCASE, c.code COLLATE NOCASE, c.name COLLATE NOCASE",
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.code || r.name,
+      code: r.code || r.name,
+      description: r.description ?? '',
+      siteId: r.site_id === null ? null : Number(r.site_id),
+      siteName: r.site_name ?? undefined,
+    }));
   }
 
   async addCostCenter(name: string): Promise<CostCenter> {
     const clean = (name ?? '').trim();
     if (!clean) throw new Error('Informe o nome da obra ou centro de custo.');
-    const dup = await this.db.get<{ id: number }>('SELECT id FROM cost_center WHERE name = ? COLLATE NOCASE', [clean]);
+    const dup = await this.db.get<{ id: number }>('SELECT id FROM cost_center WHERE name = ? COLLATE NOCASE OR code = ? COLLATE NOCASE', [clean, clean]);
     if (dup) throw new Error('Já existe uma obra ou centro de custo com esse nome.');
-    const res = await this.db.run('INSERT INTO cost_center (name) VALUES (?)', [clean]);
-    return { id: res.lastInsertRowId, name: clean };
+    const res = await this.db.run('INSERT INTO cost_center (name, code, description) VALUES (?, ?, ?)', [clean, clean, '']);
+    return { id: res.lastInsertRowId, name: clean, code: clean, description: '', siteId: null };
+  }
+
+  async addCostCenterFull(input: { siteId: number; code: string; description?: string }): Promise<CostCenter> {
+    const code = (input.code ?? '').trim();
+    if (!code) throw new Error('Informe o código do centro de custo.');
+    const site = await this.db.get<{ id: number; name: string }>('SELECT id, name FROM site WHERE id = ?', [input.siteId]);
+    if (!site) throw new Error('Escolha a obra do centro de custo.');
+    const dup = await this.db.get<{ id: number }>('SELECT id FROM cost_center WHERE code = ? COLLATE NOCASE AND site_id = ?', [code, input.siteId]);
+    if (dup) throw new Error('Esta obra já tem um centro de custo com esse código.');
+    const desc = (input.description ?? '').trim();
+    const res = await this.db.run('INSERT INTO cost_center (name, code, description, site_id) VALUES (?, ?, ?, ?)', [code, code, desc, input.siteId]);
+    return { id: res.lastInsertRowId, name: code, code, description: desc, siteId: input.siteId, siteName: site.name };
+  }
+
+  async updateCostCenter(id: number, input: { code: string; description?: string; siteId?: number | null }): Promise<void> {
+    const code = (input.code ?? '').trim();
+    if (!code) throw new Error('Informe o código do centro de custo.');
+    const cur = await this.db.get<{ site_id: number | null }>('SELECT site_id FROM cost_center WHERE id = ?', [id]);
+    const siteId = input.siteId === undefined ? cur?.site_id ?? null : input.siteId;
+    const dup = await this.db.get<{ id: number }>('SELECT id FROM cost_center WHERE code = ? COLLATE NOCASE AND id <> ?', [code, id]);
+    if (dup) throw new Error('Já existe um centro de custo com esse código.');
+    await this.db.run('UPDATE cost_center SET name = ?, code = ?, description = ?, site_id = ? WHERE id = ?', [
+      code, code, (input.description ?? '').trim(), siteId, id,
+    ]);
   }
 
   async renameCostCenter(id: number, name: string): Promise<void> {
     const clean = (name ?? '').trim();
     if (!clean) throw new Error('Informe o nome da obra ou centro de custo.');
-    const dup = await this.db.get<{ id: number }>(
-      'SELECT id FROM cost_center WHERE name = ? COLLATE NOCASE AND id <> ?',
-      [clean, id],
-    );
+    const dup = await this.db.get<{ id: number }>('SELECT id FROM cost_center WHERE (name = ? COLLATE NOCASE OR code = ? COLLATE NOCASE) AND id <> ?', [clean, clean, id]);
     if (dup) throw new Error('Já existe uma obra ou centro de custo com esse nome.');
-    await this.db.run('UPDATE cost_center SET name = ? WHERE id = ?', [clean, id]);
+    await this.db.run('UPDATE cost_center SET name = ?, code = ? WHERE id = ?', [clean, clean, id]);
   }
 
   async deleteCostCenter(id: number): Promise<void> {
@@ -362,7 +457,7 @@ export class Repo {
         const isManaged = managedSet ? managedSet.has(key) : null;
         if (wid === undefined) {
           const managed = isManaged === null ? 1 : isManaged ? 1 : 0;
-          const res = await tx.run('INSERT INTO warehouse (name, active, managed) VALUES (?, 1, ?)', [whName, managed]);
+          const res = await tx.run("INSERT INTO warehouse (name, active, managed, source) VALUES (?, 1, ?, 'imported')", [whName, managed]);
           wid = res.lastInsertRowId;
           whMap.set(key, wid);
         } else if (isManaged !== null) {
@@ -564,13 +659,14 @@ export class Repo {
     const now = nowIso();
     await this.db.transaction(async (tx) => {
       await tx.run(
-        `UPDATE operation SET operation_date = ?, origin_warehouse = ?, destination_warehouse = ?,
+        `UPDATE operation SET operation_date = ?, origin_warehouse = ?, origin_scope = ?, destination_warehouse = ?,
            requester_name = ?, requester_mode = ?, requester_text = ?, requester_signature = ?,
-           authorizer_name = ?, clerk_name = ?, signatures = ?, updated_at = ?
+           authorizer_name = ?, clerk_name = ?, signatures = ?, header_snapshot_json = ?, updated_at = ?
          WHERE id = ?`,
         [
           op.operationDate,
           op.originWarehouse,
+          op.originScope ?? 'all',
           op.destinationWarehouse,
           op.requesterName,
           op.requesterMode ?? '',
@@ -579,6 +675,7 @@ export class Repo {
           op.authorizerName,
           op.clerkName,
           JSON.stringify(op.signatures ?? {}),
+          op.headerSnapshotJson ?? '',
           now,
           op.id,
         ],
@@ -618,6 +715,7 @@ export class Repo {
     if (patch.status !== undefined) add('status', patch.status);
     if (patch.operationDate !== undefined) add('operation_date', patch.operationDate);
     if (patch.originWarehouse !== undefined) add('origin_warehouse', patch.originWarehouse);
+    if (patch.originScope !== undefined) add('origin_scope', patch.originScope);
     if (patch.destinationWarehouse !== undefined) add('destination_warehouse', patch.destinationWarehouse);
     if (patch.requesterName !== undefined) add('requester_name', patch.requesterName);
     if (patch.requesterMode !== undefined) add('requester_mode', patch.requesterMode);
@@ -626,6 +724,7 @@ export class Repo {
     if (patch.authorizerName !== undefined) add('authorizer_name', patch.authorizerName);
     if (patch.clerkName !== undefined) add('clerk_name', patch.clerkName);
     if (patch.signatures !== undefined) add('signatures', JSON.stringify(patch.signatures));
+    if (patch.headerSnapshotJson !== undefined) add('header_snapshot_json', patch.headerSnapshotJson);
     if (patch.generatedFilePath !== undefined) add('generated_file_path', patch.generatedFilePath);
     if (patch.stockApplied !== undefined) add('stock_applied', patch.stockApplied ? 1 : 0);
     if (patch.stockEffect !== undefined) add('stock_effect_json', patch.stockEffect === null ? null : JSON.stringify(patch.stockEffect));
@@ -708,21 +807,88 @@ export class Repo {
   }
 
   async getTemplate(kind: TemplateKind): Promise<DocTemplate | null> {
-    const row = await this.db.get<{ id: number; kind: TemplateKind; file_path: string; cell_mapping_json: string }>(
+    const row = await this.db.get<{ id: number; kind: TemplateKind; file_path: string; cell_mapping_json: string; header_values_json?: string }>(
       'SELECT * FROM doc_template WHERE kind = ?',
       [kind],
     );
     if (!row) return null;
-    return { id: row.id, kind: row.kind, filePath: row.file_path, cellMappingJson: row.cell_mapping_json };
+    return {
+      id: row.id,
+      kind: row.kind,
+      filePath: row.file_path,
+      cellMappingJson: row.cell_mapping_json,
+      headerValuesJson: row.header_values_json ?? '',
+    };
   }
 
-  async upsertTemplate(kind: TemplateKind, filePath: string, cellMappingJson: string): Promise<void> {
+  async upsertTemplate(kind: TemplateKind, filePath: string, cellMappingJson: string, headerValuesJson?: string): Promise<void> {
+    if (headerValuesJson !== undefined) {
+      await this.db.run(
+        "INSERT INTO doc_template (kind, file_path, cell_mapping_json, header_values_json) VALUES (?, ?, ?, ?) ON CONFLICT(kind) DO UPDATE SET file_path = excluded.file_path, cell_mapping_json = excluded.cell_mapping_json, header_values_json = excluded.header_values_json",
+        [kind, filePath, cellMappingJson, headerValuesJson],
+      );
+      return;
+    }
     await this.db.run(
-      `INSERT INTO doc_template (kind, file_path, cell_mapping_json) VALUES (?, ?, ?)
-       ON CONFLICT(kind) DO UPDATE SET file_path = excluded.file_path, cell_mapping_json = excluded.cell_mapping_json`,
+      "INSERT INTO doc_template (kind, file_path, cell_mapping_json) VALUES (?, ?, ?) ON CONFLICT(kind) DO UPDATE SET file_path = excluded.file_path, cell_mapping_json = excluded.cell_mapping_json",
       [kind, filePath, cellMappingJson],
     );
   }
+
+  async updateTemplateHeaders(kind: TemplateKind, headerValuesJson: string): Promise<void> {
+    await this.db.run('UPDATE doc_template SET header_values_json = ? WHERE kind = ?', [headerValuesJson, kind]);
+  }
+
+  async listCustomTemplates(kind?: TemplateKind): Promise<CustomTemplate[]> {
+    const rows = kind
+      ? await this.db.all<{ id: number; kind: TemplateKind; name: string; file_path: string; tags_json: string; header_values_json: string; created_at: string }>(
+          'SELECT * FROM custom_template WHERE kind = ? ORDER BY id DESC',
+          [kind],
+        )
+      : await this.db.all<{ id: number; kind: TemplateKind; name: string; file_path: string; tags_json: string; header_values_json: string; created_at: string }>(
+          'SELECT * FROM custom_template ORDER BY id DESC',
+        );
+    return rows.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      name: r.name,
+      filePath: r.file_path,
+      tagsJson: r.tags_json,
+      headerValuesJson: r.header_values_json,
+      createdAt: r.created_at,
+    }));
+  }
+
+  async addCustomTemplate(input: {
+    kind: TemplateKind;
+    name: string;
+    filePath: string;
+    tagsJson: string;
+    headerValuesJson: string;
+    createdAt?: string;
+  }): Promise<CustomTemplate> {
+    const createdAt = input.createdAt ?? nowIso();
+    const res = await this.db.run(
+      'INSERT INTO custom_template (kind, name, file_path, tags_json, header_values_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [input.kind, input.name.trim(), input.filePath, input.tagsJson, input.headerValuesJson, createdAt],
+    );
+    return { id: res.lastInsertRowId, kind: input.kind, name: input.name.trim(), filePath: input.filePath, tagsJson: input.tagsJson, headerValuesJson: input.headerValuesJson, createdAt };
+  }
+
+  async updateCustomTemplate(id: number, patch: { name?: string; headerValuesJson?: string }): Promise<void> {
+    const sets: string[] = [];
+    const params: SqlParam[] = [];
+    if (patch.name !== undefined) { sets.push('name = ?'); params.push(patch.name.trim()); }
+    if (patch.headerValuesJson !== undefined) { sets.push('header_values_json = ?'); params.push(patch.headerValuesJson); }
+    if (sets.length === 0) return;
+    params.push(id);
+    await this.db.run('UPDATE custom_template SET ' + sets.join(', ') + ' WHERE id = ?', params);
+  }
+
+  async deleteCustomTemplate(id: number): Promise<void> {
+    await this.db.run('DELETE FROM custom_template WHERE id = ?', [id]);
+  }
+
 }
 
 export type { ImportMapping };

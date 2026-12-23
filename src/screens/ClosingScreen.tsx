@@ -30,7 +30,8 @@ import {
 import { Icon } from '../ui/icons';
 import { colors, mono, radius, space } from '../theme';
 import { useReloadOnFocus, useToast } from '../ui/hooks';
-import type { Operation, RequesterMode, SignatureKey, StockEntry, Warehouse } from '../core/types';
+import type { Operation, RequesterMode, SignatureKey, Site, StockEntry, Warehouse } from '../core/types';
+import { normalizeText } from '../core/text';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Closing'>;
 
@@ -45,12 +46,12 @@ export function ClosingScreen({ navigation, route }: Props) {
   const { toast, notify, clear } = useToast();
   const [op, setOp] = useState<Operation | null>(null);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
-  const [costCenters, setCostCenters] = useState<string[]>([]);
+  const [sites, setSites] = useState<Site[]>([]);
   const [names, setNames] = useState<NamesState>(EMPTY_NAMES);
   const [requesterMode, setRequesterMode] = useState<RequesterMode>('text');
   const [requesterText, setRequesterText] = useState('');
-  const [newCostCenter, setNewCostCenter] = useState('');
-  const [ccError, setCcError] = useState<string | null>(null);
+  const [newSite, setNewSite] = useState('');
+  const [siteError, setSiteError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [missing, setMissing] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -66,13 +67,13 @@ export function ClosingScreen({ navigation, route }: Props) {
   requesterRef.current = requesterText;
 
   const load = useCallback(async () => {
-    const [o, w, cc] = await Promise.all([
+    const [o, w, siteList] = await Promise.all([
       repo.getOperation(opId),
       repo.listWarehouses(false, true),
-      repo.listCostCenters(),
+      repo.listSites(),
     ]);
     setWarehouses(w);
-    setCostCenters(cc.map((c) => c.name));
+    setSites(siteList);
     if (!o) {
       setMissing(true);
       setLoading(false);
@@ -86,10 +87,11 @@ export function ClosingScreen({ navigation, route }: Props) {
         authorizerName: o.authorizerName ?? '',
         clerkName: o.clerkName ?? '',
       });
-      const mode: RequesterMode =
+      const rawMode: RequesterMode =
         o.requesterMode || (o.requesterSignature || o.signatures?.requester ? 'signature' : 'text');
+      const mode: RequesterMode = rawMode === 'cost_center' ? 'site' : rawMode;
       setRequesterMode(mode);
-      setRequesterText(mode === 'cost_center' || mode === 'text' ? o.requesterText || o.requesterName || '' : '');
+      setRequesterText(mode === 'site' || mode === 'text' ? o.requesterText || o.requesterName || '' : '');
     }
     setLoading(false);
   }, [repo, opId]);
@@ -123,21 +125,21 @@ export function ClosingScreen({ navigation, route }: Props) {
     await repo.updateOperationFields(opId, patch);
   };
 
-  const addAndChooseCenter = async () => {
-    const value = newCostCenter.trim();
+  const addAndChooseSite = async () => {
+    const value = newSite.trim();
     if (!value) {
-      setCcError('Informe o nome da obra ou centro de custo.');
+      setSiteError('Informe o nome da obra.');
       return;
     }
     try {
-      await repo.addCostCenter(value);
-      const cc = await repo.listCostCenters();
-      setCostCenters(cc.map((c) => c.name));
-      setNewCostCenter('');
-      setCcError(null);
-      await saveRequester('cost_center', value);
+      const created = await repo.addSite(value);
+      const list = await repo.listSites();
+      setSites(list);
+      setNewSite('');
+      setSiteError(null);
+      await saveRequester('site', created.name);
     } catch (err) {
-      setCcError(err instanceof Error ? err.message : String(err));
+      setSiteError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -372,23 +374,28 @@ export function ClosingScreen({ navigation, route }: Props) {
             {isManifest ? ` · Valor total ${formatMoneyBr(total)}` : ''}
           </Text>
           <View style={styles.summaryItems}>
-            {op.items.map((it, idx) => (
-              <View key={`${it.code}-${idx}`} style={styles.summaryItem}>
-                <Text style={styles.summaryItemMain} numberOfLines={2}>
-                  <Text style={styles.mono}>{formatNumberBr(it.quantity, 3)} {it.unit}</Text> · {it.description}
-                </Text>
-                <Text style={styles.summaryItemSub} numberOfLines={1}>
-                  {it.code ? <Text style={styles.mono}>{it.code}</Text> : null}
-                  {it.code && (it.costCenter || it.application) ? ' · ' : ''}
-                  {it.costCenter ? `CC: ${it.costCenter}` : ''}
-                  {it.costCenter && it.application ? ' · ' : ''}
-                  {it.application ? it.application : ''}
-                  {isManifest && it.unitPrice !== null
-                    ? `${it.code || it.costCenter || it.application ? ' · ' : ''}${formatMoneyBr(it.quantity * it.unitPrice)}`
-                    : ''}
-                </Text>
-              </View>
-            ))}
+            {op.items.map((it, idx) => {
+              const whName = !isManifest ? warehouses.find((w) => w.id === it.warehouseId)?.name ?? '' : '';
+              const parts = [
+                it.code ? `Cód. ${it.code}` : '',
+                whName ? `Depósito: ${whName}` : '',
+                it.costCenter ? `CC: ${it.costCenter}` : '',
+                it.application || '',
+                isManifest && it.unitPrice !== null ? formatMoneyBr(it.quantity * it.unitPrice) : '',
+              ].filter(Boolean);
+              return (
+                <View key={`${it.code}-${idx}`} style={styles.summaryItem}>
+                  <Text style={styles.summaryItemMain} numberOfLines={2}>
+                    <Text style={styles.mono}>{formatNumberBr(it.quantity, 3)} {it.unit}</Text> · {it.description}
+                  </Text>
+                  {parts.length > 0 ? (
+                    <Text style={styles.summaryItemSub} numberOfLines={2}>
+                      {parts.join(' · ')}
+                    </Text>
+                  ) : null}
+                </View>
+              );
+            })}
           </View>
         </Card>
 
@@ -439,9 +446,9 @@ export function ClosingScreen({ navigation, route }: Props) {
                 <Chip
                   label="Escolher obra"
                   icon="list"
-                  selected={requesterMode === 'cost_center'}
-                  onPress={() => void saveRequester('cost_center', requesterRef.current)}
-                  accessibilityLabel="Solicitante por obra ou centro de custo"
+                  selected={requesterMode === 'site'}
+                  onPress={() => void saveRequester('site', requesterRef.current)}
+                  accessibilityLabel="Solicitante por obra"
                 />
                 <Chip
                   label="Digitar nome"
@@ -483,25 +490,25 @@ export function ClosingScreen({ navigation, route }: Props) {
                     />
                   ) : null}
                 </>
-              ) : requesterMode === 'cost_center' ? (
+              ) : requesterMode === 'site' || requesterMode === 'cost_center' ? (
                 <>
                   <Field
-                    label="Obra ou centro de custo do solicitante"
+                    label="Obra do solicitante"
                     value={requesterText}
                     onChangeText={setRequesterText}
-                    onBlur={() => void saveRequester('cost_center', requesterRef.current)}
+                    onBlur={() => void saveRequester('site', requesterRef.current)}
                     placeholder="Escolha abaixo ou digite"
-                    hint="O nome escolhido aparece centralizado acima da linha do solicitante."
+                    hint="O nome da obra aparece centralizado acima da linha do solicitante."
                     autoCapitalize="characters"
                   />
-                  {costCenters.length > 0 ? (
+                  {sites.length > 0 ? (
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickRow}>
-                      {costCenters.map((c) => (
+                      {sites.map((site) => (
                         <Chip
-                          key={c}
-                          label={c}
-                          selected={requesterText.trim() === c}
-                          onPress={() => void saveRequester('cost_center', c)}
+                          key={site.id}
+                          label={site.name}
+                          selected={normalizeText(requesterText) === normalizeText(site.name)}
+                          onPress={() => void saveRequester('site', site.name)}
                         />
                       ))}
                     </ScrollView>
@@ -509,14 +516,14 @@ export function ClosingScreen({ navigation, route }: Props) {
                     <Text style={styles.formHint}>Nenhuma obra cadastrada ainda. Cadastre abaixo.</Text>
                   )}
                   <Field
-                    label="Nova obra ou centro de custo"
-                    value={newCostCenter}
+                    label="Nova obra"
+                    value={newSite}
                     onChangeText={(t) => {
-                      setNewCostCenter(t);
-                      setCcError(null);
+                      setNewSite(t);
+                      setSiteError(null);
                     }}
                     placeholder="Ex.: Obra Norte"
-                    error={ccError ?? undefined}
+                    error={siteError ?? undefined}
                     autoCapitalize="characters"
                   />
                   <BigButton
@@ -524,7 +531,7 @@ export function ClosingScreen({ navigation, route }: Props) {
                     icon="plus"
                     rightIcon={null}
                     variant="secondary"
-                    onPress={() => void addAndChooseCenter()}
+                    onPress={() => void addAndChooseSite()}
                   />
                 </>
               ) : (

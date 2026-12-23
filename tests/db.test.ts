@@ -21,10 +21,10 @@ test('T2 migrações rodam, são idempotentes e criam as tabelas da seção 4', 
   await migrate(db);
   await migrate(db);
   const v = await db.get<{ user_version: number }>('PRAGMA user_version');
-  assert.equal(v?.user_version, 2);
+  assert.equal(v?.user_version, 3);
   const tables = await db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name");
   const names = tables.map((t) => t.name);
-  for (const t of ['warehouse', 'stock_item', 'sap_item', 'import_log', 'doc_template', 'operation', 'operation_item', 'stock_backup', 'setting', 'cost_center']) {
+  for (const t of ['warehouse', 'stock_item', 'sap_item', 'import_log', 'doc_template', 'operation', 'operation_item', 'stock_backup', 'setting', 'cost_center', 'site', 'custom_template']) {
     assert.ok(names.includes(t), `tabela ${t}`);
   }
   const fk = await db.get<{ foreign_keys: number }>('PRAGMA foreign_keys');

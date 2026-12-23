@@ -127,6 +127,37 @@ ALTER TABLE operation ADD COLUMN requester_text TEXT NOT NULL DEFAULT '';
 ALTER TABLE operation ADD COLUMN requester_signature TEXT;
 `,
   },
+  {
+    version: 3,
+    name: 'phase-1-2-sites-labels',
+    sql: `
+CREATE TABLE IF NOT EXISTS site (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+INSERT OR IGNORE INTO site (name) SELECT name FROM cost_center;
+ALTER TABLE cost_center ADD COLUMN code TEXT NOT NULL DEFAULT '';
+ALTER TABLE cost_center ADD COLUMN description TEXT NOT NULL DEFAULT '';
+ALTER TABLE cost_center ADD COLUMN site_id INTEGER REFERENCES site(id) ON DELETE SET NULL;
+UPDATE cost_center SET code = name WHERE code = '';
+UPDATE cost_center SET site_id = (SELECT s.id FROM site s WHERE s.name = cost_center.name COLLATE NOCASE) WHERE site_id IS NULL;
+ALTER TABLE warehouse ADD COLUMN site_id INTEGER REFERENCES site(id) ON DELETE SET NULL;
+ALTER TABLE warehouse ADD COLUMN source TEXT NOT NULL DEFAULT 'imported' CHECK (source IN ('imported', 'manual'));
+ALTER TABLE operation ADD COLUMN origin_scope TEXT NOT NULL DEFAULT 'all';
+ALTER TABLE operation ADD COLUMN header_snapshot_json TEXT NOT NULL DEFAULT '';
+UPDATE operation SET requester_mode = 'site' WHERE requester_mode = 'cost_center';
+ALTER TABLE doc_template ADD COLUMN header_values_json TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS custom_template (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK (kind IN ('requisition', 'manifest')),
+  name TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  tags_json TEXT NOT NULL DEFAULT '{}',
+  header_values_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

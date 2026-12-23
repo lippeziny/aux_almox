@@ -4,18 +4,29 @@ export type ItemSource = 'stock' | 'sap' | 'manual';
 export type SignatureKey = 'requester' | 'authorizer' | 'clerk';
 export type ImportKind = 'stock' | 'sap';
 export type TemplateKind = 'requisition' | 'manifest';
-export type RequesterMode = 'signature' | 'cost_center' | 'text';
+export type RequesterMode = 'signature' | 'site' | 'text' | 'cost_center';
 
 export interface Warehouse {
   id: number;
   name: string;
   active: boolean;
   managed: boolean;
+  siteId: number | null;
+  source: 'imported' | 'manual';
+}
+
+export interface Site {
+  id: number;
+  name: string;
 }
 
 export interface CostCenter {
   id: number;
   name: string;
+  code: string;
+  description: string;
+  siteId: number | null;
+  siteName?: string;
 }
 
 export interface StockItem {
@@ -110,6 +121,7 @@ export interface Operation {
   status: OperationStatus;
   operationDate: string;
   originWarehouse: string;
+  originScope?: string | null;
   destinationWarehouse: string;
   requesterName: string;
   authorizerName: string;
@@ -118,6 +130,7 @@ export interface Operation {
   requesterText?: string;
   requesterSignature?: string | null;
   signatures: OperationSignatures;
+  headerSnapshotJson?: string | null;
   generatedFilePath: string | null;
   stockApplied: boolean;
   stockEffect: StockEffect | null;
@@ -142,6 +155,26 @@ export interface DocTemplate {
   kind: TemplateKind;
   filePath: string;
   cellMappingJson: string;
+  headerValuesJson?: string;
+}
+
+export interface CustomTemplate {
+  id: number;
+  kind: TemplateKind;
+  name: string;
+  filePath: string;
+  tagsJson: string;
+  headerValuesJson?: string;
+  createdAt: string;
+}
+
+export interface TemplateLabels {
+  recognized: string[];
+  unknown: { tag: string; suggestion: string | null }[];
+  itemTags: string[];
+  hasItemTags: boolean;
+  signatureWarnings: string[];
+  headerTags: string[];
 }
 
 export interface SearchResult {

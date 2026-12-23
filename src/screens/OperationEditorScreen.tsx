@@ -42,10 +42,12 @@ import {
 import { isDuplicateItem, totalValue } from '../core/validation';
 import { normalizeText } from '../core/text';
 import type {
+  CostCenter,
   Operation,
   OperationItem,
   OperationType,
   SearchResult,
+  Site,
   Warehouse,
 } from '../core/types';
 
@@ -64,6 +66,18 @@ interface EditorState {
   sapHint: boolean;
 }
 
+interface CostCenterSuggestion {
+  value: string;
+  label: string;
+  siteId: number | null;
+  siteName: string;
+}
+
+interface OriginChoice {
+  scope: string;
+  name: string;
+}
+
 function sourceLabel(it: OperationItem, type: OperationType, whName: string): string {
   if (type === 'manifest') {
     if (it.source === 'sap') return 'Base SAP';
@@ -80,7 +94,9 @@ export function OperationEditorScreen({ navigation, route }: Props) {
 
   const [op, setOp] = useState<Operation | null>(null);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
-  const [costCenters, setCostCenters] = useState<string[]>([]);
+  const [sites, setSites] = useState<Site[]>([]);
+  const [costCenters, setCostCenters] = useState<CostCenter[]>([]);
+  const [historyCenters, setHistoryCenters] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [missing, setMissing] = useState(false);
   const [query, setQuery] = useState('');
@@ -90,7 +106,7 @@ export function OperationEditorScreen({ navigation, route }: Props) {
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [editorKey, setEditorKey] = useState(0);
   const [deleteIndex, setDeleteIndex] = useState<number | null>(null);
-  const [pendingOrigin, setPendingOrigin] = useState<Warehouse | null>(null);
+  const [pendingOrigin, setPendingOrigin] = useState<OriginChoice | null>(null);
   const [finishing, setFinishing] = useState(false);
   const opRef = useRef<Operation | null>(null);
   opRef.current = op;
@@ -99,29 +115,21 @@ export function OperationEditorScreen({ navigation, route }: Props) {
   const activeWarehouses = useMemo(() => warehouses.filter((w) => w.active && w.managed), [warehouses]);
 
   const load = useCallback(async () => {
-    const [o, w, cc, list] = await Promise.all([
+    const [o, w, siteList, ccList, ccUsed] = await Promise.all([
       repo.getOperation(opId),
-      repo.listWarehouses(false, true),
-      repo.distinctCostCenters(8),
+      repo.listWarehouses(false, false),
+      repo.listSites(),
       repo.listCostCenters(),
+      repo.distinctCostCenters(8),
     ]);
     setWarehouses(w);
-    setCostCenters(Array.from(new Set([...list.map((c) => c.name), ...cc])));
+    setSites(siteList);
+    setCostCenters(ccList);
+    setHistoryCenters(ccUsed);
     if (!o) {
       setMissing(true);
       setLoading(false);
       return;
-    }
-    if (o.status === 'draft' && o.type !== 'manifest' && !o.originWarehouse) {
-      const firstActive = w.find((x) => x.active);
-      if (firstActive) {
-        const next: Operation = { ...o, originWarehouse: firstActive.name };
-        await repo.saveDraft(next);
-        const fresh = await repo.getOperation(opId);
-        setOp(fresh ?? next);
-        setLoading(false);
-        return;
-      }
     }
     setOp(o);
     setLoading(false);
@@ -149,11 +157,17 @@ export function OperationEditorScreen({ navigation, route }: Props) {
 
   const originWarehouse = useMemo(() => {
     if (!op) return null;
+    const scope = op.originScope ?? 'all';
+    if (scope !== 'all') {
+      const byId = activeWarehouses.find((w) => String(w.id) === String(scope));
+      if (byId) return byId;
+    }
     return activeWarehouses.find((w) => normalizeText(w.name) === normalizeText(op.originWarehouse)) ?? null;
   }, [op, activeWarehouses]);
+  const originAll = (op?.originScope ?? 'all') === 'all';
 
   // Busca ao vivo (RN-05, RN-06, RN-07)
-  const searchWarehouseFilter = op?.type === 'manifest' ? null : originWarehouse?.id ?? null;
+  const searchWarehouseFilter = op?.type === 'manifest' ? null : originAll ? null : originWarehouse?.id ?? null;
   const effectiveSource: 'stock' | 'sap' = op?.type === 'manifest' ? source : 'stock';
 
   React.useEffect(() => {
@@ -189,24 +203,42 @@ export function OperationEditorScreen({ navigation, route }: Props) {
     setEditorKey((k) => k + 1);
   }, []);
 
-  const chooseOrigin = (w: Warehouse) => {
-    if (!op) return;
-    if (normalizeText(op.originWarehouse) === normalizeText(w.name)) return;
-    if (op.items.length > 0) {
-      setPendingOrigin(w);
-      return;
-    }
-    const next: Operation = { ...op, originWarehouse: w.name };
+  const applyOriginChoice = (choice: OriginChoice) => {
+    const current = opRef.current;
+    if (!current) return;
+    const next: Operation = {
+      ...current,
+      originScope: choice.scope,
+      originWarehouse: choice.name,
+    };
     setOp(next);
     void saveOp(next);
   };
 
+  const chooseOrigin = (choice: OriginChoice) => {
+    const current = opRef.current;
+    if (!current) return;
+    const currentScope = current.originScope ?? 'all';
+    const currentNorm = normalizeText(current.originWarehouse || '');
+    if (currentScope === choice.scope && currentNorm === normalizeText(choice.name || '')) return;
+    if (current.items.length > 0) {
+      setPendingOrigin(choice);
+      return;
+    }
+    applyOriginChoice(choice);
+  };
+
   const confirmOriginChange = () => {
-    const w = pendingOrigin;
+    const choice = pendingOrigin;
     const current = opRef.current;
     setPendingOrigin(null);
-    if (!w || !current) return;
-    const next: Operation = { ...current, originWarehouse: w.name, items: [] };
+    if (!choice || !current) return;
+    const next: Operation = {
+      ...current,
+      originScope: choice.scope,
+      originWarehouse: choice.name,
+      items: [],
+    };
     setOp(next);
     void saveOp(next);
     notify('Depósito de origem alterado; itens removidos.', 'info');
@@ -222,6 +254,82 @@ export function OperationEditorScreen({ navigation, route }: Props) {
   };
 
   const lastItem = op && op.items.length > 0 ? op.items[op.items.length - 1] : null;
+
+  const requesterNameText = (op?.requesterText || op?.requesterName || '').trim();
+  const requesterSiteId = useMemo(() => {
+    if (!requesterNameText) return null;
+    return sites.find((s) => normalizeText(s.name) === normalizeText(requesterNameText))?.id ?? null;
+  }, [sites, requesterNameText]);
+
+  const itemCostCenterSiteId = useMemo(() => {
+    if (!op) return null;
+    for (const it of op.items) {
+      const code = (it.costCenter || '').trim();
+      if (!code) continue;
+      const hit = costCenters.find((c) => normalizeText(c.code) === normalizeText(code));
+      if (hit?.siteId) return hit.siteId;
+    }
+    return null;
+  }, [op, costCenters]);
+  const preferredSiteId = requesterSiteId ?? itemCostCenterSiteId;
+
+  const costCenterSuggestions = useMemo<CostCenterSuggestion[]>(() => {
+    const out: CostCenterSuggestion[] = [];
+    const seen = new Set<string>();
+    for (const c of costCenters) {
+      const value = c.code.trim();
+      if (!value) continue;
+      const key = normalizeText(value);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const label = c.siteName ? `${value} - ${c.siteName}` : c.description ? `${value} - ${c.description}` : value;
+      out.push({ value, label, siteId: c.siteId, siteName: c.siteName || '' });
+    }
+    for (const name of historyCenters) {
+      const value = name.trim();
+      if (!value) continue;
+      const key = normalizeText(value);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ value, label: value, siteId: null, siteName: '' });
+    }
+    out.sort((a, b) => {
+      const ap = preferredSiteId !== null && a.siteId === preferredSiteId ? 0 : 1;
+      const bp = preferredSiteId !== null && b.siteId === preferredSiteId ? 0 : 1;
+      if (ap !== bp) return ap - bp;
+      return a.label.localeCompare(b.label, 'pt-BR', { sensitivity: 'base' });
+    });
+    return out;
+  }, [costCenters, historyCenters, preferredSiteId]);
+
+  const destinationWarehouses = useMemo(() => {
+    return [...warehouses].sort((a, b) => {
+      const ap = preferredSiteId !== null && a.siteId === preferredSiteId ? 0 : 1;
+      const bp = preferredSiteId !== null && b.siteId === preferredSiteId ? 0 : 1;
+      if (ap !== bp) return ap - bp;
+      return a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' });
+    });
+  }, [warehouses, preferredSiteId]);
+
+  const setRequesterSite = useCallback((siteName: string) => {
+    const current = opRef.current;
+    if (!current) return;
+    const next: Operation = {
+      ...current,
+      requesterMode: 'site',
+      requesterText: siteName,
+      requesterName: siteName,
+      requesterSignature: null,
+      signatures: (() => {
+        const sigs = { ...(current.signatures ?? {}) };
+        delete sigs.requester;
+        return sigs;
+      })(),
+    };
+    setOp(next);
+    void saveOp(next);
+    notify(`Solicitante definido como ${siteName}.`, 'info');
+  }, [saveOp, notify]);
 
   const selectResult = async (r: SearchResult) => {
     const current = opRef.current;
@@ -261,14 +369,16 @@ export function OperationEditorScreen({ navigation, route }: Props) {
       return;
     }
     if (r.source !== 'stock' || r.warehouseId === null) return;
-    const originId = originWarehouse?.id ?? null;
-    if (originId === null) {
-      notify('Escolha o depósito de origem primeiro.', 'warn');
-      return;
-    }
-    if (r.warehouseId !== originId) {
-      notify('Este item não está no depósito de origem.', 'warn');
-      return;
+    if (!originAll) {
+      const originId = originWarehouse?.id ?? null;
+      if (originId === null) {
+        notify('Escolha o depósito de origem primeiro.', 'warn');
+        return;
+      }
+      if (r.warehouseId !== originId) {
+        notify('Este item não está no depósito de origem.', 'warn');
+        return;
+      }
     }
     const balance = r.quantity ?? 0;
     openEditor({
@@ -458,8 +568,9 @@ export function OperationEditorScreen({ navigation, route }: Props) {
   const isTransfer = type === 'transfer';
   const isWithdrawal = type === 'withdrawal';
   const total = totalValue(op.items);
-  const searchOriginName = op.originWarehouse || originWarehouse?.name || '';
+  const searchOriginName = originWarehouse?.name || op.originWarehouse || '';
   const typedQuery = query.trim();
+  const requesterEmpty = !requesterNameText;
 
   return (
     <>
@@ -520,13 +631,20 @@ export function OperationEditorScreen({ navigation, route }: Props) {
                 </View>
               ) : (
                 <View style={styles.wrapRow}>
+                  <Chip
+                    label="Todos"
+                    icon="warehouse"
+                    selected={originAll}
+                    onPress={() => chooseOrigin({ scope: 'all', name: '' })}
+                    accessibilityLabel="Usar todos os depósitos de origem"
+                  />
                   {activeWarehouses.map((w) => (
                     <Chip
                       key={w.id}
                       label={w.name}
                       icon="warehouse"
-                      selected={normalizeText(op.originWarehouse) === normalizeText(w.name)}
-                      onPress={() => chooseOrigin(w)}
+                      selected={!originAll && originWarehouse?.id === w.id}
+                      onPress={() => chooseOrigin({ scope: String(w.id), name: w.name })}
                     />
                   ))}
                 </View>
@@ -552,8 +670,8 @@ export function OperationEditorScreen({ navigation, route }: Props) {
                     void saveOp(next);
                   }}
                 />
-                {activeWarehouses
-                  .filter((w) => normalizeText(w.name) !== normalizeText(op.originWarehouse))
+                {destinationWarehouses
+                  .filter((w) => !op.originWarehouse.trim() || normalizeText(w.name) !== normalizeText(op.originWarehouse))
                   .map((w) => (
                     <Chip
                       key={w.id}
@@ -611,9 +729,9 @@ export function OperationEditorScreen({ navigation, route }: Props) {
                 placeholder="Ex.: OBRA NORTE"
                 autoCapitalize="characters"
               />
-              {activeWarehouses.length > 0 ? (
+              {destinationWarehouses.length > 0 ? (
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickRow}>
-                  {activeWarehouses
+                  {destinationWarehouses
                     .filter((w) => normalizeText(w.name) !== normalizeText(op.originWarehouse))
                     .map((w) => (
                       <Chip
@@ -656,9 +774,11 @@ export function OperationEditorScreen({ navigation, route }: Props) {
             </View>
           ) : (
             <Text style={styles.hint}>
-              {searchOriginName
-                ? `Buscando no estoque de ${searchOriginName}.`
-                : 'Escolha o depósito de origem para buscar.'}
+              {originAll
+                ? 'Buscando em todos os depósitos sob responsabilidade. O depósito usado fica salvo em cada linha.'
+                : searchOriginName
+                  ? `Buscando somente no estoque de ${searchOriginName}.`
+                  : 'Escolha o depósito de origem para buscar.'}
             </Text>
           )}
 
@@ -813,7 +933,8 @@ export function OperationEditorScreen({ navigation, route }: Props) {
           balance={editor.balance}
           sapHint={editor.sapHint}
           isEdit={editor.index !== null}
-          costCenters={costCenters}
+          costCenterSuggestions={costCenterSuggestions}
+          requesterEmpty={requesterEmpty}
           previousCostCenter={editor.index === null ? lastItem?.costCenter ?? '' : op.items[editor.index - 1]?.costCenter ?? ''}
           warehouseName={
             editor.draft.warehouseId !== null
@@ -823,6 +944,7 @@ export function OperationEditorScreen({ navigation, route }: Props) {
           onCancel={() => setEditor(null)}
           onConfirm={submitEditor}
           onApplyAll={applyCenterToAll}
+          onSetRequesterSite={setRequesterSite}
         />
       ) : null}
 
@@ -845,7 +967,7 @@ export function OperationEditorScreen({ navigation, route }: Props) {
       <Dialog
         visible={!!pendingOrigin}
         title="Trocar depósito de origem?"
-        message={`Os ${op.items.length} item(ns) já adicionados foram escolhidos no depósito atual e serão removidos da lista.`}
+        message={`Os ${op.items.length} item(ns) já adicionados foram escolhidos com a origem atual e serão removidos da lista.`}
         icon="alert"
         confirmLabel="Trocar e limpar itens"
         confirmVariant="danger"
@@ -865,12 +987,14 @@ interface ItemEditorProps {
   balance: number | null;
   sapHint: boolean;
   isEdit: boolean;
-  costCenters: string[];
+  costCenterSuggestions: CostCenterSuggestion[];
+  requesterEmpty: boolean;
   previousCostCenter: string;
   warehouseName: string;
   onCancel: () => void;
   onConfirm: (item: OperationItem) => void;
   onApplyAll: (center: string) => void;
+  onSetRequesterSite: (siteName: string) => void;
 }
 
 function ItemEditorModal({
@@ -879,12 +1003,14 @@ function ItemEditorModal({
   balance,
   sapHint,
   isEdit,
-  costCenters,
+  costCenterSuggestions,
+  requesterEmpty,
   previousCostCenter,
   warehouseName,
   onCancel,
   onConfirm,
   onApplyAll,
+  onSetRequesterSite,
 }: ItemEditorProps) {
   const isManifest = type === 'manifest';
   const isTransfer = type === 'transfer';
@@ -930,10 +1056,13 @@ function ItemEditorModal({
   };
 
   const centers = useMemo(() => {
-    const list = [...costCenters];
-    if (previousCostCenter && !list.includes(previousCostCenter)) list.unshift(previousCostCenter);
+    const list = [...costCenterSuggestions];
+    if (previousCostCenter && !list.some((c) => normalizeText(c.value) === normalizeText(previousCostCenter))) {
+      list.unshift({ value: previousCostCenter, label: `Repetir: ${previousCostCenter}`, siteId: null, siteName: '' });
+    }
     return list;
-  }, [costCenters, previousCostCenter]);
+  }, [costCenterSuggestions, previousCostCenter]);
+  const chosenCenter = centers.find((c) => normalizeText(c.value) === normalizeText(costCenter.trim()));
 
   const sourceText = isManifest
     ? draft.source === 'sap'
@@ -942,8 +1071,8 @@ function ItemEditorModal({
         ? 'Item digitado à mão'
         : `Item do estoque local${warehouseName ? ` · ${warehouseName}` : ''}`
     : isTransfer
-      ? `Saldo disponível no depósito de origem: ${formatNumberBr(balance ?? draft.quantity, 3)} ${draft.unit || unit}`
-      : `Saldo disponível: ${balance !== null ? `${formatNumberBr(balance, 3)} ${draft.unit || unit}` : `não encontrado no depósito ${warehouseName || originNameFallback(draft)}`}`;
+      ? `Saldo disponível${warehouseName ? ` em ${warehouseName}` : ' no depósito de origem'}: ${formatNumberBr(balance ?? draft.quantity, 3)} ${draft.unit || unit}`
+      : `Saldo disponível${warehouseName ? ` em ${warehouseName}` : ''}: ${balance !== null ? `${formatNumberBr(balance, 3)} ${draft.unit || unit}` : `não encontrado no depósito ${warehouseName || originNameFallback(draft)}`}`;
 
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onCancel} statusBarTranslucent>
@@ -1055,14 +1184,32 @@ function ItemEditorModal({
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.quickRow}>
                 {centers.map((c, i) => (
                   <Chip
-                    key={`${c}-${i}`}
-                    label={c === previousCostCenter ? `Repetir: ${c}` : c}
-                    selected={costCenter === c}
-                    onPress={() => setCostCenter(costCenter === c && c !== previousCostCenter ? '' : c)}
-                    accessibilityLabel={`Usar centro de custo ${c}`}
+                    key={`${c.value}-${i}`}
+                    label={c.label}
+                    selected={normalizeText(costCenter.trim()) === normalizeText(c.value)}
+                    onPress={() =>
+                      setCostCenter(
+                        normalizeText(costCenter.trim()) === normalizeText(c.value) &&
+                          normalizeText(c.value) !== normalizeText(previousCostCenter)
+                          ? ''
+                          : c.value,
+                      )
+                    }
+                    accessibilityLabel={`Usar centro de custo ${c.label}`}
                   />
                 ))}
               </ScrollView>
+            ) : null}
+            {!isManifest && requesterEmpty && chosenCenter && chosenCenter.siteId !== null && chosenCenter.siteName ? (
+              <BigButton
+                label={`Definir solicitante como ${chosenCenter.siteName}`}
+                sublabel="Um toque: preenche o solicitante com a obra deste centro de custo"
+                icon="check"
+                rightIcon={null}
+                variant="secondary"
+                onPress={() => onSetRequesterSite(chosenCenter.siteName)}
+                style={{ marginBottom: space.md }}
+              />
             ) : null}
             {!isManifest && isEdit && costCenter.trim() && costCenter.trim() !== draft.costCenter ? (
               <BigButton

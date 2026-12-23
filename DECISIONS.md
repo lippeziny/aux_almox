@@ -60,3 +60,41 @@ Registro das decisões tomadas durante a construção, incluindo as opções pad
 - **Excluir rascunho**: disponível em Início, Histórico e Detalhe, remove de verdade operação e itens; operações não-rascunho são recusadas.
 - **Baixar estoque atualizado**: guarda uma cópia do arquivo original na importação (`import_log.original_file_path`), altera a quantidade apenas das linhas de depósitos gerenciados (por aba/linha de origem) e anexa linhas novas de itens criados no destino, copiando estilos da última linha. O arquivo vai para `backups/estoque/estoque_atualizado_YYYYMMDD_HHMM.xlsx`; a aba BASE SAP não é alterada.
 - Validação local desta fase: `tsc --noEmit`, 26 testes Node e bundle Android (`expo export --platform android --no-bytecode`).
+
+## Fase 1.2 – Correções e ajustes (Adendo 2)
+
+### B1 – Geração confiável de XLSX
+- A geração grava apenas as partes necessárias do `.xlsx`, preserva namespaces e o restante do arquivo original.
+- Sempre remove `xl/calcChain.xml`, sua relação e o `Override` em `[Content_Types].xml`, marca `fullCalcOnLoad="1"` e garante o tipo padrão `png` em `[Content_Types].xml` quando há imagens.
+- Desenhos existentes são reutilizados com novos `rId`s e IDs/names de imagem sem colisão; âncoras existentes são deslocadas ao inserir linhas.
+- `src/core/xlsx/validate.ts` valida a estrutura do ZIP e dos XMLs, relações, folhas, mesclagens, desenhos, imagens e ausência de `calcChain` antes de devolver o arquivo.
+- Em falha de geração, o rascunho é preservado, o usuário recebe `Não foi possível gerar o arquivo` e o detalhe técnico é salvo em `backups/logs/generation_error_<timestamp>_op<id>.log`.
+
+### Modelo de dados – migração v3 (`phase-1-2-sites-labels`)
+- Novas tabelas/colunas: `site`; `cost_center.code/description/site_id`; `warehouse.site_id/source` (`imported`/`manual`); `operation.origin_scope/header_snapshot_json`; `doc_template.header_values_json`; `custom_template`.
+- Migração legada: centros de custo existentes viram obras e continuam disponíveis como centros de custo (`code = name`, vinculados à obra); `warehouse.source` existente fica `imported`; operações com `requester_mode = cost_center` viram `site`; `origin_scope` existente vira `all`; `requester_mode` legado continua aceito no domínio para compatibilidade.
+- Métodos legados de centros de custo (`addCostCenter`, `listCostCenters().name`, `renameCostCenter`) foram mantidos como compatibilidade. Os modelos antigos com mapeamento fixo continuam funcionando como fallback; os modelos embutidos novos usam etiquetas.
+
+### B2 – Obras, centros de custo e depósitos
+- Nova tela `SitesScreen` (Configurações → Obras, centros de custo e depósitos) com CRUD de obra, centro de custo por obra (código + descrição opcional), vínculo/cadastro manual de depósito por obra, indicador importado/manual e responsabilidade pelo estoque.
+- Exportação `obras_centros_depositos_AAAAMMDD.xlsx`, uma aba, colunas `Obra`, `Centro de custo`, `Depósitos da obra` (um depósito por obra separado por `; `), sem perder obras sem centros de custo.
+- No editor de operação, sugestões de centro de custo mostram código + obra/descrição e priorizam a obra do solicitante; texto livre continua permitido. Destino de transferência/romaneio sugere todos os depósitos, priorizando os da obra do solicitante e mantendo texto livre para transferência. Ao escolher centro de custo ligado a uma obra e com solicitante vazio, aparece o atalho `Definir solicitante como <obra>`.
+- No fechamento, o modo solicitante `Escolher obra` usa a lista de obras cadastradas; obras legadas no modo `cost_center` são normalizadas para `site`.
+
+### B3 – Origem “Todos” e depósito por linha
+- O seletor de origem ganhou `Todos` como padrão (`originScope = 'all'`), além dos depósitos sob responsabilidade. `Todos` busca em todos os depósitos gerenciados e mostra o nome do depósito no resultado/linha; cada linha guarda seu `warehouseId`.
+- Em origem específica, a busca continua limitada àquele depósito. A baixa/transferência aplica o estoque pelo depósito de cada linha; o resumo/fechamento e a descrição exibem o depósito de cada linha (ou `Todos os depósitos`).
+- `{deposito_origem}` usa os depósitos realmente usados nas linhas, separados por ` / ` (ou o depósito emissor informado).
+
+### B4 – Modelos personalizados com etiquetas
+- Motor em `src/core/xlsx/labels.ts`: procura etiquetas em todas as abas/células; normaliza maiúsculas/minúsculas, acentos, espaços, hífens e aliases (`qtd/quantidade`, `und/unidade`, `cod/código`, `desc/descrição`, `cc/centro_custo`, `valor_total/total`, `data_revisao→data_emissao`, etc.); preenche cabeçalho, operação, nomes/assinaturas e linhas de item.
+- Linhas de item seguem a ordem do modelo; ao faltar linhas, clona a última linha com formato, mesclagens, altura, fórmulas e âncoras deslocadas; ao sobrar, deixa as linhas restantes vazias; nunca reduz o modelo. Números (`{item}`, `{qtd}`, `{preco_unit}`, `{preco_total}`, `{total}`) são gravados como números respeitando o estilo da célula. Fórmulas existentes são preservadas e têm intervalos ajustados.
+- Assinaturas: imagem centralizada em ~90% da célula/área mesclada, sem distorcer (âncora com proporção preservada), com a etiqueta removida; se houver linha de `____`, os sublinhados permanecem e a imagem fica sobre eles. No modo texto/obra do solicitante, o texto substitui os sublinhados, fica centralizado e a fonte reduz até caber (mínimo 8 pt).
+- Etiqueta vazia ou desconhecida deixa a célula vazia; nenhum `{...}` de etiqueta permanece no arquivo final. Etiquetas de cabeçalho: `{codigo_formulario}`, `{revisao}`, `{data_emissao}` (alias `{data_revisao}`), com valores padrão iniciais: romaneio `FOR ALM 012`/`001`; requisição `FOR ALM 01`/`000`/`12/07/2025`.
+- Se o modelo não tiver configuração de página, o arquivo gerado sai em A4 com `fitToWidth="1"` e `fitToHeight="0"`, preservando a orientação existente; `sheetPr/pageSetUpPr fitToPage` também é garantido.
+- Valores de cabeçalho são editáveis por modelo em Configurações → Modelos → Cabeçalho do formulário; cada operação guarda uma cópia em `header_snapshot_json` ao finalizar. A tela de Modelos oferece importar/adicionar modelo personalizado com escolha de tipo, análise de etiquetas reconhecidas/desconhecidas (com sugestão), avisos de ausência de tags de item e célula pequena para assinatura, teste com dados de exemplo que abre o arquivo, salvar/ativar/excluir/restaurar, baixar exemplos com etiquetas e tela `Lista de etiquetas` com copiar.
+- Modelos embutidos convertidos para etiquetas: `assets/modelos/requisicao_interna_etiquetas.xlsx` e `assets/modelos/romaneio_fora_de_estoque_etiquetas.xlsx`; exemplos `exemplo_requisicao_com_etiquetas.xlsx` e `exemplo_romaneio_com_etiquetas.xlsx`. O runtime restaura os modelos novos na fase `templates_phase = 1.2`.
+
+### Testes e validação
+- Novos testes em `tests/fase12.test.ts`: migração v3 com dados legados e compatibilidade, CRUD de obras/centros/depósitos/exportação xlsx, motor de etiquetas (aliases, avisos, rolagem de linhas, números, assinaturas, fontes, página, ausência de etiquetas remanescentes), finalização com etiquetas + snapshot + aplicação de estoque por linha + log de erro técnico e modelos embutidos.
+- Suíte completa Node (`node --import tsx --test tests/*.test.ts`) com 31 testes passando e `npx tsc --noEmit` sem erros; verificações de build/bundle Android conforme ambiente disponível.

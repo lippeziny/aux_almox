@@ -9,12 +9,19 @@ import {
   resolveTarget,
   removeDrawingElements,
 } from './xml';
+import { validateXlsx } from './validate';
+
+export { validateXlsx };
 
 export interface Anchor {
   fromCol: number;
   fromRow: number;
   toCol: number;
   toRow: number;
+  fromColOff?: number;
+  fromRowOff?: number;
+  toColOff?: number;
+  toRowOff?: number;
 }
 
 export interface SignaturePlacement {
@@ -33,10 +40,14 @@ const REL_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relation
 function anchorXml(p: SignaturePlacement, relId: string, id: number): string {
   const a = p.anchor;
   const name = escapeXml(p.name || `Assinatura ${id}`);
+  const fco = a.fromColOff ?? 0;
+  const fro = a.fromRowOff ?? 0;
+  const tco = a.toColOff ?? 0;
+  const tro = a.toRowOff ?? 0;
   return (
     `<xdr:twoCellAnchor editAs="oneCell">` +
-    `<xdr:from><xdr:col>${a.fromCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${a.fromRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>` +
-    `<xdr:to><xdr:col>${a.toCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${a.toRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>` +
+    `<xdr:from><xdr:col>${a.fromCol}</xdr:col><xdr:colOff>${fco}</xdr:colOff><xdr:row>${a.fromRow}</xdr:row><xdr:rowOff>${fro}</xdr:rowOff></xdr:from>` +
+    `<xdr:to><xdr:col>${a.toCol}</xdr:col><xdr:colOff>${tco}</xdr:colOff><xdr:row>${a.toRow}</xdr:row><xdr:rowOff>${tro}</xdr:rowOff></xdr:to>` +
     `<xdr:pic>` +
     `<xdr:nvPicPr><xdr:cNvPr id="${id}" name="${name}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>` +
     `<xdr:blipFill><a:blip r:embed="${relId}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>` +
@@ -203,6 +214,10 @@ export function assembleWorkbook(template: Uint8Array, spec: WorkbookSpec): { by
           const drawingRelsPath = sheetRelsPath(origDrawingPath);
           let drawingRels = getText(drawingRelsPath) ?? `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="${REL_NS}"></Relationships>`;
           let relNum = nextRelId(drawingRels);
+          let maxPicId = 1;
+          for (const pm of drawingXml.matchAll(/<xdr:cNvPr\b[^>]*\bid="(\d+)"/g)) {
+            maxPicId = Math.max(maxPicId, Number(pm[1]));
+          }
           const anchors: string[] = [];
           built.placements.forEach((p, i) => {
             const imgPath = `xl/media/image${nextImageNum++}.png`;
@@ -212,7 +227,7 @@ export function assembleWorkbook(template: Uint8Array, spec: WorkbookSpec): { by
               '</Relationships>',
               `<Relationship Id="${rid}" Type="${REL_TYPE}/image" Target="../media/${imgPath.split('/').pop()}"/></Relationships>`,
             );
-            anchors.push(anchorXml(p, rid, 100 + i));
+            anchors.push(anchorXml(p, rid, maxPicId + 1 + i));
           });
           drawingXml = drawingXml.replace('</xdr:wsDr>', `${anchors.join('')}</xdr:wsDr>`);
           files[origDrawingPath] = enc.encode(drawingXml);
@@ -261,12 +276,39 @@ export function assembleWorkbook(template: Uint8Array, spec: WorkbookSpec): { by
   if (newWbRels.length > 0) wbRelsXml = wbRelsXml.replace('</Relationships>', `${newWbRels.join('')}</Relationships>`);
   if (newOverrides.length > 0) contentTypes = contentTypes.replace('</Types>', `${newOverrides.join('')}</Types>`);
 
+  // Remove calcChain: edits invalidate cached calculation chain; Excel rebuilds it.
+  delete files['xl/calcChain.xml'];
+  wbRelsXml = wbRelsXml.replace(/<Relationship[^>]*Type="[^"]*\/calcChain"[^>]*\/>/g, '');
+  contentTypes = contentTypes.replace(/<Override[^>]*PartName="\/xl\/calcChain\.xml"[^>]*\/>/g, '');
+  if (/<calcPr\b/.test(workbookXml)) {
+    workbookXml = workbookXml.replace(/<calcPr\b([^>]*?)\/?>/, (m, attrs: string) => {
+      const cleaned = attrs.replace(/\s*fullCalcOnLoad="[^"]*"/g, '');
+      return '<calcPr' + cleaned + ' fullCalcOnLoad="1"/>';
+    });
+  } else {
+    workbookXml = workbookXml.replace('</workbook>', '<calcPr fullCalcOnLoad="1"/></workbook>');
+  }
   files['xl/workbook.xml'] = enc.encode(workbookXml);
   files[wbRelsPath] = enc.encode(wbRelsXml);
   files['[Content_Types].xml'] = enc.encode(contentTypes);
 
   const bytes = zipSync(files, { level: 6 });
+  validateXlsx(bytes);
   return { bytes, pages: spec.pageCount };
+}
+
+export function removeCalcChainFromFiles(files: Record<string, Uint8Array>): void {
+  delete files['xl/calcChain.xml'];
+  const dec = new TextDecoder('utf-8');
+  const enc = new TextEncoder();
+  for (const key of ['xl/_rels/workbook.xml.rels', '[Content_Types].xml']) {
+    if (!files[key]) continue;
+    const txt = dec.decode(files[key]);
+    const next = key === '[Content_Types].xml'
+      ? txt.replace(/<Override[^>]*PartName="\/xl\/calcChain\.xml"[^>]*\/>/g, '')
+      : txt.replace(/<Relationship[^>]*Type="[^"]*\/calcChain"[^>]*\/>/g, '');
+    if (next !== txt) files[key] = enc.encode(next);
+  }
 }
 
 export function templateSheetName(template: Uint8Array): { names: string[]; first: string } {

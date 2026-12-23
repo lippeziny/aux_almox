@@ -262,7 +262,7 @@ test('T3 validações: saldo insuficiente, campos obrigatórios, estoque alterad
   assert.equal(await files.exists('generated'), false);
   await assert.rejects(() => confirmSentPrinted(repo, files, grande.id), /finalizada/);
 
-  const semNomes = await makeDraft(env, 'withdrawal', { originWarehouse: '' }, [stockItem(parafuso, 1)]);
+  const semNomes = await makeDraft(env, 'withdrawal', { originWarehouse: '', originScope: 'specific' }, [stockItem(parafuso, 1)]);
   assert.deepEqual(operationWarnings(semNomes), [
     'Solicitante não informado.',
     'Autorizada por sem assinatura.',

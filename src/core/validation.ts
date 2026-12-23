@@ -28,7 +28,7 @@ export function requesterDisplay(
   if (op.type === 'manifest') return (op.requesterName ?? '').trim();
   const mode = op.requesterMode;
   if (mode === 'signature') return '';
-  if (mode === 'cost_center' || mode === 'text') return (op.requesterText || op.requesterName || '').trim();
+  if (mode === 'site' || mode === 'cost_center' || mode === 'text') return (op.requesterText || op.requesterName || '').trim();
   return (op.requesterText || op.requesterName || '').trim();
 }
 
@@ -74,16 +74,16 @@ export function validateForFinalize(op: Operation, stock?: StockEntry[]): string
     }
   }
   if (op.type === 'withdrawal') {
-    if (!op.originWarehouse.trim()) errors.push('Escolha o depósito de origem.');
+    if (!op.originWarehouse.trim() && op.originScope !== 'all') errors.push('Escolha o depósito de origem.');
   }
   if (op.type === 'transfer') {
-    if (!op.originWarehouse.trim()) errors.push('Escolha o depósito de origem.');
+    if (!op.originWarehouse.trim() && op.originScope !== 'all') errors.push('Escolha o depósito de origem.');
     const dest = op.destinationWarehouse.trim();
     const hasCostCenter = (op.items ?? []).some((it) => (it.costCenter ?? '').trim() !== '');
     if (!dest && !hasCostCenter) {
       errors.push('Informe o centro de custo/obra ou o depósito destino.');
     }
-    if (dest && normalizeText(op.originWarehouse) === normalizeText(dest)) {
+    if (dest && op.originWarehouse.trim() && normalizeText(op.originWarehouse) === normalizeText(dest)) {
       errors.push('O depósito de destino precisa ser diferente do da origem.');
     }
   }

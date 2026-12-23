@@ -4,6 +4,14 @@ import { normalizeText } from '../core/text';
 import { planApply, planRevert, toStockChanges, type PlannedSet } from '../core/stock';
 import { nameFields, requesterDisplay, validateForFinalize } from '../core/validation';
 import {
+  analyzeTemplate,
+  defaultHeaderValues,
+  fillTemplate,
+  type HeaderValues,
+  type LabelBuildContext,
+  type LabelItem,
+} from '../core/xlsx/labels';
+import {
   generateManifest,
   generateRequisition,
   type ManifestData,
@@ -134,68 +142,170 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
   if (!(await fs.exists(template.filePath))) throw new Error('Arquivo do modelo Excel não encontrado. Restaure o modelo nas configurações.');
   const templateBytes = await fs.read(template.filePath);
 
+  const templateModel = (() => {
+    try {
+      return JSON.parse(template.headerValuesJson || '{}') as HeaderValues;
+    } catch {
+      return {} as HeaderValues;
+    }
+  })();
+  const defaults = defaultHeaderValues(kind, now);
+  const headerValues: HeaderValues = {
+    codigo_formulario: templateModel.codigo_formulario || defaults.codigo_formulario,
+    revisao: templateModel.revisao || defaults.revisao,
+    data_emissao: templateModel.data_emissao || defaults.data_emissao,
+  };
+
   let bytes: Uint8Array;
   let pages: number;
-  if (op.type === 'manifest') {
-    const [deliveredSig, receivedSig] = await Promise.all([
-      readSignature(fs, op.signatures, 'clerk'),
-      readSignature(fs, op.signatures, 'requester'),
-    ]);
-    const data: ManifestData = {
-      issueWarehouse: op.originWarehouse.trim(),
-      destinationWarehouse: op.destinationWarehouse.trim(),
-      date: op.operationDate,
-      pickupDate: op.operationDate,
-      deliveredBy: op.clerkName.trim(),
-      receivedBy: op.requesterName.trim(),
-      deliveredBySignature: deliveredSig,
-      receivedBySignature: receivedSig,
-      items: op.items.map((it) => ({
-        description: it.description,
-        quantity: roundTo(it.quantity, 3),
-        unit: it.unit,
-        unitPrice: roundTo(it.unitPrice ?? 0, 2),
-      })),
-    };
-    const doc = generateManifest(templateBytes, data);
-    bytes = doc.bytes;
-    pages = doc.pages;
-  } else {
-    const mode = op.requesterMode || (op.requesterSignature || op.signatures?.requester ? 'signature' : 'text');
-    const reqSig =
-      mode === 'signature'
-        ? await readPng(fs, op.requesterSignature || op.signatures?.requester)
-        : null;
-    const [authSig, clerkSig] = await Promise.all([
-      readSignature(fs, op.signatures, 'authorizer'),
-      readSignature(fs, op.signatures, 'clerk'),
-    ]);
-    const data: RequisitionData = {
-      date: op.operationDate,
-      issueDate: now,
-      requester: requesterDisplay(op),
-      requesterMode: mode,
-      authorizer: op.authorizerName.trim(),
-      clerk: op.clerkName.trim(),
-      requesterSignature: reqSig,
-      authorizerSignature: authSig,
-      clerkSignature: clerkSig,
-      items: op.items.map((it) => ({
-        quantity: roundTo(it.quantity, 3),
-        unit: it.unit,
-        code: it.code,
-        description: it.description,
-        costCenter: it.costCenter,
-        application:
-          it.application.trim() ||
-          (op.type === 'transfer' && op.destinationWarehouse.trim()
-            ? `Dep. destino: ${op.destinationWarehouse.trim()}`
-            : ''),
-      })),
-    };
-    const doc = generateRequisition(templateBytes, data);
-    bytes = doc.bytes;
-    pages = doc.pages;
+  try {
+    const labels = analyzeTemplate(templateBytes);
+    const useLabels = labels.recognized.length > 0;
+    const warehouses = op.type !== 'manifest' || useLabels ? await repo.listWarehouses(false) : [];
+    const whName = new Map(warehouses.map((w) => [w.id, w.name]));
+    if (useLabels) {
+      let ctx: LabelBuildContext;
+      if (op.type === 'manifest') {
+        const [deliveredSig, receivedSig] = await Promise.all([
+          readSignature(fs, op.signatures, 'clerk'),
+          readSignature(fs, op.signatures, 'requester'),
+        ]);
+        ctx = {
+          date: op.operationDate,
+          issueDate: now,
+          originWarehouse: op.originWarehouse.trim(),
+          destinationWarehouse: op.destinationWarehouse.trim(),
+          requesterName: op.requesterName.trim(),
+          requesterMode: 'text',
+          requesterText: op.requesterName.trim(),
+          requesterSignature: receivedSig,
+          authorizerName: op.authorizerName.trim(),
+          clerkName: op.clerkName.trim(),
+          clerkSignature: deliveredSig,
+          items: op.items.map((it) => ({
+            code: it.code,
+            description: it.description,
+            quantity: roundTo(it.quantity, 3),
+            unit: it.unit,
+            costCenter: it.costCenter,
+            application: it.application,
+            unitPrice: roundTo(it.unitPrice ?? 0, 2),
+            warehouseName: it.warehouseId !== null ? whName.get(it.warehouseId) ?? '' : '',
+          })),
+          headerValues,
+        };
+      } else {
+        const mode = op.requesterMode || (op.requesterSignature || op.signatures?.requester ? 'signature' : 'text');
+        const reqSig = mode === 'signature' ? await readPng(fs, op.requesterSignature || op.signatures?.requester) : null;
+        const [authSig, clerkSig] = await Promise.all([
+          readSignature(fs, op.signatures, 'authorizer'),
+          readSignature(fs, op.signatures, 'clerk'),
+        ]);
+        ctx = {
+          date: op.operationDate,
+          issueDate: now,
+          originWarehouse: op.originWarehouse.trim(),
+          destinationWarehouse: op.destinationWarehouse.trim(),
+          requesterName: op.requesterName.trim(),
+          requesterMode: mode,
+          requesterText: requesterDisplay(op),
+          requesterSignature: reqSig,
+          authorizerName: op.authorizerName.trim(),
+          authorizerSignature: authSig,
+          clerkName: op.clerkName.trim(),
+          clerkSignature: clerkSig,
+          items: op.items.map((it) => ({
+            code: it.code,
+            description: it.description,
+            quantity: roundTo(it.quantity, 3),
+            unit: it.unit,
+            costCenter: it.costCenter,
+            application:
+              it.application.trim() ||
+              (op.type === 'transfer' && op.destinationWarehouse.trim()
+                ? `Dep. destino: ${op.destinationWarehouse.trim()}`
+                : ''),
+            unitPrice: it.unitPrice,
+            warehouseName: it.warehouseId !== null ? whName.get(it.warehouseId) ?? '' : '',
+          })),
+          headerValues,
+        };
+      }
+      bytes = fillTemplate(templateBytes, ctx);
+      pages = 1;
+    } else if (op.type === 'manifest') {
+      const [deliveredSig, receivedSig] = await Promise.all([
+        readSignature(fs, op.signatures, 'clerk'),
+        readSignature(fs, op.signatures, 'requester'),
+      ]);
+      const data: ManifestData = {
+        issueWarehouse: op.originWarehouse.trim(),
+        destinationWarehouse: op.destinationWarehouse.trim(),
+        date: op.operationDate,
+        pickupDate: op.operationDate,
+        deliveredBy: op.clerkName.trim(),
+        receivedBy: op.requesterName.trim(),
+        deliveredBySignature: deliveredSig,
+        receivedBySignature: receivedSig,
+        items: op.items.map((it) => ({
+          description: it.description,
+          quantity: roundTo(it.quantity, 3),
+          unit: it.unit,
+          unitPrice: roundTo(it.unitPrice ?? 0, 2),
+        })),
+      };
+      const doc = generateManifest(templateBytes, data);
+      bytes = doc.bytes;
+      pages = doc.pages;
+    } else {
+      const mode = op.requesterMode || (op.requesterSignature || op.signatures?.requester ? 'signature' : 'text');
+      const reqSig =
+        mode === 'signature'
+          ? await readPng(fs, op.requesterSignature || op.signatures?.requester)
+          : null;
+      const [authSig, clerkSig] = await Promise.all([
+        readSignature(fs, op.signatures, 'authorizer'),
+        readSignature(fs, op.signatures, 'clerk'),
+      ]);
+      const data: RequisitionData = {
+        date: op.operationDate,
+        issueDate: now,
+        requester: requesterDisplay(op),
+        requesterMode: mode,
+        authorizer: op.authorizerName.trim(),
+        clerk: op.clerkName.trim(),
+        requesterSignature: reqSig,
+        authorizerSignature: authSig,
+        clerkSignature: clerkSig,
+        items: op.items.map((it) => ({
+          quantity: roundTo(it.quantity, 3),
+          unit: it.unit,
+          code: it.code,
+          description: it.description,
+          costCenter: it.costCenter,
+          application:
+            it.application.trim() ||
+            (op.type === 'transfer' && op.destinationWarehouse.trim()
+              ? `Dep. destino: ${op.destinationWarehouse.trim()}`
+              : ''),
+        })),
+      };
+      const doc = generateRequisition(templateBytes, data);
+      bytes = doc.bytes;
+      pages = doc.pages;
+    }
+  } catch (err) {
+    const detail = err instanceof Error ? err.stack || err.message : String(err);
+    const stamp = now.toISOString().replace(/[:.]/g, '-');
+    const logPath = `backups/logs/generation_error_${stamp}_op${opId}.log`;
+    try {
+      await fs.write(logPath, `Operação ${opId}\nData: ${now.toISOString()}\nModelo: ${template.filePath}\n\n${detail}\n`);
+    } catch {
+      // não impedir a mensagem amigável se o log falhar
+    }
+    const error = new Error('Não foi possível gerar o arquivo. O rascunho foi mantido. Detalhes técnicos foram salvos para conferência.');
+    (error as Error & { cause?: unknown }).cause = err;
+    throw error;
   }
 
   const baseName = buildFileName(op.type, now);
@@ -213,6 +323,7 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
   await repo.updateOperationFields(opId, {
     status: 'finalized',
     generatedFilePath: filePath,
+    headerSnapshotJson: JSON.stringify({ ...headerValues, generatedAt: timestamp }),
     finalizedAt: timestamp,
     updatedAt: timestamp,
   });
@@ -346,10 +457,12 @@ export function describeOperation(op: Operation): string {
   if (op.type === 'manifest') {
     return `${op.originWarehouse || '—'} → ${op.destinationWarehouse || '—'}`;
   }
+  const allOrigins = (op.originScope ?? 'all') === 'all' || !op.originWarehouse.trim();
+  const originLabel = allOrigins ? 'Todos os depósitos' : op.originWarehouse;
   if (op.type === 'transfer') {
-    return `${op.originWarehouse || '—'} → ${op.destinationWarehouse || 'Centro de custo / obra'}`;
+    return `${originLabel} → ${op.destinationWarehouse || 'Centro de custo / obra'}`;
   }
-  return op.originWarehouse || 'Todos os depósitos';
+  return originLabel;
 }
 
 export function signerFields(op: Pick<Operation, 'type'>) {

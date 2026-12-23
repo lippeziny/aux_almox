@@ -6,7 +6,8 @@ export type RootStackParamList = {
   Home: undefined;
   Settings: undefined;
   Warehouses: undefined;
-  CostCenters: undefined;
+  Sites: undefined;
+  LabelsList: undefined;
   Templates: undefined;
   Import: { kind: ImportMode };
   Operation: { opId: number };
