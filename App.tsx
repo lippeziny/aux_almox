@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { DefaultTheme, NavigationContainer, type Theme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { getRuntime, type Runtime } from './src/services/runtime';
 import { RuntimeProvider } from './src/services/RuntimeContext';
+import { checkAndInstallUpdate, type UpdateState } from './src/services/updater';
 import type { RootStackParamList } from './src/navigation';
-import { colors, space } from './src/theme';
+import { colors, radius, space } from './src/theme';
 import { BigButton, LoadingView } from './src/ui/components';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
@@ -44,6 +45,7 @@ export default function App() {
   const [runtime, setRuntime] = useState<Runtime | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [update, setUpdate] = useState<UpdateState | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -59,6 +61,29 @@ export default function App() {
       alive = false;
     };
   }, [attempt]);
+
+  useEffect(() => {
+    let alive = true;
+    const listener = (state: UpdateState) => {
+      if (!alive) return;
+      if (state.status === 'error') {
+        setUpdate(null);
+        Alert.alert('Atualização', state.message);
+        return;
+      }
+      if (state.status === 'idle') {
+        setUpdate(null);
+        return;
+      }
+      setUpdate(state);
+    };
+    void checkAndInstallUpdate(listener).finally(() => {
+      if (alive) setUpdate(null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   if (!runtime) {
     return (
@@ -118,6 +143,28 @@ export default function App() {
           </Stack.Navigator>
         </NavigationContainer>
       </RuntimeProvider>
+      {update && update.status !== 'idle' && update.status !== 'error' ? (
+        <View style={styles.updateOverlay} accessibilityViewIsModal>
+          <View style={styles.updateCard}>
+            <Text style={styles.updateTitle}>
+              {update.status === 'available' ? 'Atualização encontrada' : update.status === 'downloading' ? 'Baixando atualização' : 'Abrindo instalador'}
+            </Text>
+            <Text style={styles.updateMsg}>
+              {update.status === 'available'
+                ? `Preparando a versão ${update.version}${update.build ? ` (build ${update.build})` : ''}…`
+                : update.status === 'downloading'
+                  ? `Versão ${update.version}${update.build ? ` (build ${update.build})` : ''}${update.progress !== null ? ` · ${Math.round(update.progress * 100)}%` : ''}`
+                  : 'Confirme a instalação do APK e permita instalar apps desconhecidos para o Almoxarife.'}
+            </Text>
+            {update.status === 'downloading' && update.progress !== null ? (
+              <View style={styles.progressTrack}>
+                <View style={[styles.progressFill, { flex: Math.max(0.001, update.progress) }]} />
+                <View style={{ flex: Math.max(0.001, 1 - update.progress) }} />
+              </View>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
     </SafeAreaProvider>
   );
 }
@@ -127,4 +174,32 @@ const styles = StyleSheet.create({
   errorBox: { gap: space.md },
   errorTitle: { fontSize: 26, fontWeight: '900', color: colors.ink },
   errorMsg: { fontSize: 19, color: colors.inkSoft, lineHeight: 27 },
+  updateOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: colors.scrim,
+    justifyContent: 'center',
+    padding: space.xl,
+    zIndex: 1000,
+    elevation: 20,
+  },
+  updateCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    padding: space.xl,
+    gap: space.md,
+  },
+  updateTitle: { fontSize: 24, fontWeight: '900', color: colors.ink },
+  updateMsg: { fontSize: 19, color: colors.inkSoft, lineHeight: 27 },
+  progressTrack: {
+    height: 12,
+    borderRadius: radius.pill,
+    overflow: 'hidden',
+    flexDirection: 'row',
+    backgroundColor: colors.surfaceAlt,
+  },
+  progressFill: { backgroundColor: colors.primary, minWidth: 2 },
 });

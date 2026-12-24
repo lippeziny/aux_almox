@@ -133,3 +133,14 @@ Registro das decisões tomadas durante a construção, incluindo as opções pad
 ### Testes e validação
 - Novos testes em `tests/fase13.test.ts`: schema v4 e persistência de `signature_boxes_json` em modelo ativo/personalizado, regras C2 (pessoa/obra/almoxarife/autorizada opcional), preservação do nome ao assinar, etiquetas de nome em modo Pessoa/Obra e caixa de assinatura personalizada alterando a âncora/extensão da imagem no XLSX.
 - Suíte completa Node (`node --import tsx --test tests/*.test.ts`) com 36 testes passando e `npx tsc --noEmit` sem erros. O APK de teste (U5) não pôde ser gerado neste ambiente por ausência do projeto Android nativo, `adb` e SDK Android.
+
+## Atualização automática via GitHub Releases
+
+- O app Android verifica a cada abertura a release prévia `apk-latest` em `https://api.github.com/repos/lippeziny/aux_almox/releases/tags/apk-latest` (a release estável `latest` não é usada porque a distribuição é uma prerelease).
+- A release publica o APK com nome fixo `almoxarife-latest.apk`; o corpo traz `Versão: 1.0.<run> · Build: #<1000+run>` e o commit. O workflow estampa `expo.version`, `android.versionCode` e `expo.extra.buildCode` com o mesmo build antes do `expo prebuild`, e atualiza a release `apk-latest` a cada push em `main`/`master` (assets antigos removidos).
+- `src/core/update.ts` faz o parse puro da release (aceita release legada com `Build: #7` entre crases, escolhe `almoxarife-latest.apk` e ignora rascunhos/sem APK) e compara `build` (ou versão como fallback).
+- `src/services/updater.ts` resolve o build instalado por `expo.extra.buildCode`, depois `android.versionCode`; só roda em Android fora do Expo Go. Quando há build maior, baixa o APK para o cache (`expo-file-system/legacy`), converte para `content://` e abre o instalador do sistema via `expo-intent-launcher` (`ACTION_VIEW`, `application/vnd.android.package-archive`, flags de permissão temporária + nova tarefa). O Android exige confirmação do usuário e permissão de instalar apps desconhecidos; falhas de rede são silenciosas para não incomodar no uso offline.
+- `App.tsx` dispara a verificação uma vez na montagem e mostra um overlay com progresso enquanto baixa/abre o instalador; erro após achar atualização mostra um alerta explicando a permissão/instalação.
+- `app.json` declara `INTERNET` e `REQUEST_INSTALL_PACKAGES` e `extra.buildCode = 1` para builds locais. `expo-constants` passou a dependência direta (`~58.0.16`, mesma versão já presente no lock).
+- Primeira instalação desta versão com atualizador precisa ser manual (o APK antigo não tinha o código); depois dela, cada abertura busca e instala builds mais novos publicados pela CI.
+- Testes puros em `tests/update.test.ts`: parse de release com versão/build, release legada com crase, escolha de APK canônico, rejeição de release inválida e comparação de build/versão.

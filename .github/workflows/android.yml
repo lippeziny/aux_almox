@@ -44,6 +44,25 @@ jobs:
       - name: Verificar tipos
         run: npx tsc --noEmit
 
+      - name: Executar testes
+        run: npx tsx --test tests/*.test.ts
+
+      - name: Aplicar versão e build do CI
+        run: |
+          set -euo pipefail
+          BUILD_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          APP_VERSION="1.0.${GITHUB_RUN_NUMBER}"
+          BUILD_CODE="$BUILD_CODE" APP_VERSION="$APP_VERSION" node -e '
+          const fs = require("fs");
+          const cfg = JSON.parse(fs.readFileSync("app.json", "utf8"));
+          cfg.expo.version = process.env.APP_VERSION;
+          cfg.expo.android = Object.assign({}, cfg.expo.android || {}, { versionCode: Number(process.env.BUILD_CODE) });
+          cfg.expo.extra = Object.assign({}, cfg.expo.extra || {}, { buildCode: Number(process.env.BUILD_CODE) });
+          fs.writeFileSync("app.json", JSON.stringify(cfg, null, 2) + "\n");
+          '
+          echo "BUILD_CODE=$BUILD_CODE" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+
       - name: Gerar projeto Android
         run: npx expo prebuild --platform android --clean --no-install
         env:
@@ -98,6 +117,7 @@ jobs:
             out="dist/almoxarife-v${version}-debug.apk"
           fi
           cp android/app/build/outputs/apk/release/app-release.apk "$out"
+          cp "$out" dist/almoxarife-latest.apk
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -1)
           "$APKSIGNER" verify --print-certs "$out"
           ls -lh dist/
@@ -110,6 +130,17 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Limpar assets antigos da release
+        if: github.event_name != 'pull_request' && github.event_name != 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view apk-latest --json assets --jq '.assets[].name' 2>/dev/null | while read -r asset; do
+            if [ -n "$asset" ]; then
+              gh release delete-asset apk-latest "$asset" -y || true
+            fi
+          done
+
       - name: Publish APK to Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
@@ -121,4 +152,4 @@ jobs:
           fail_on_unmatched_files: true
           body: |
             APK Android do Almoxarife gerado automaticamente (`${{ steps.signing.outputs.mode }}` signed).
-            Commit: `${{ github.sha }}` · Build: `#${{ github.run_number }}`
+            Versão: `${{ env.APP_VERSION }}` · Commit: `${{ github.sha }}` · Build: `#${{ env.BUILD_CODE }}`
