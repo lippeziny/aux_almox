@@ -65,7 +65,7 @@ test('migração v3 converte dados legados e mantém compatibilidade', async () 
      VALUES ('withdrawal', 'draft', '2026-12-20', 'cost_center', 'Obra Legada', '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z')`,
   );
   await migrate(db);
-  assert.equal(SCHEMA_VERSION, 3);
+  assert.equal(SCHEMA_VERSION, 4);
   const repo = new Repo(db);
   const sites = await repo.listSites();
   assert.deepEqual(sites.map((s) => s.name), ['Obra Legada']);
@@ -386,7 +386,8 @@ test('finalização com etiquetas salva snapshot, aplica estoque por linha e reg
   assert.equal(cellOf(wb, sheet, 'G5'), 'Parafuso sextavado');
   assert.equal(cellOf(wb, sheet, 'G6'), 'Cabo flexível');
   assert.equal(cellOf(wb, sheet, 'A22'), 'Obra Norte');
-  assert.ok(cellOf(wb, sheet, 'A23').includes('Obra Norte'));
+  assert.equal(cellOf(wb, sheet, 'A23').trim(), 'Nome legível:');
+  assert.equal(cellOf(wb, sheet, 'H23').trim(), 'Nome legível:  João Pereira');
 
   const sent = await confirmSentPrinted(repo, store, draft.id, new Date('2026-12-23T13:00:00.000Z'));
   assert.equal(sent.status, 'sent_printed');

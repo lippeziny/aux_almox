@@ -2,11 +2,12 @@ import { buildFileName, pad2, roundTo } from '../core/format';
 import { buildUpdatedStockWorkbook, exportStockFileName } from '../core/exportStock';
 import { normalizeText } from '../core/text';
 import { planApply, planRevert, toStockChanges, type PlannedSet } from '../core/stock';
-import { nameFields, requesterDisplay, validateForFinalize } from '../core/validation';
+import { nameFields, normalizedRequesterMode, requesterDisplay, validateForFinalize } from '../core/validation';
 import {
   analyzeTemplate,
   defaultHeaderValues,
   fillTemplate,
+  parseSignatureBoxes,
   type HeaderValues,
   type LabelBuildContext,
   type LabelItem,
@@ -155,6 +156,7 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
     revisao: templateModel.revisao || defaults.revisao,
     data_emissao: templateModel.data_emissao || defaults.data_emissao,
   };
+  const signatureBoxes = parseSignatureBoxes(template.signatureBoxesJson);
 
   let bytes: Uint8Array;
   let pages: number;
@@ -179,6 +181,7 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
           requesterMode: 'text',
           requesterText: op.requesterName.trim(),
           requesterSignature: receivedSig,
+          signatureBoxes,
           authorizerName: op.authorizerName.trim(),
           clerkName: op.clerkName.trim(),
           clerkSignature: deliveredSig,
@@ -195,7 +198,7 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
           headerValues,
         };
       } else {
-        const mode = op.requesterMode || (op.requesterSignature || op.signatures?.requester ? 'signature' : 'text');
+        const mode = normalizedRequesterMode(op);
         const reqSig = mode === 'signature' ? await readPng(fs, op.requesterSignature || op.signatures?.requester) : null;
         const [authSig, clerkSig] = await Promise.all([
           readSignature(fs, op.signatures, 'authorizer'),
@@ -210,6 +213,7 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
           requesterMode: mode,
           requesterText: requesterDisplay(op),
           requesterSignature: reqSig,
+          signatureBoxes,
           authorizerName: op.authorizerName.trim(),
           authorizerSignature: authSig,
           clerkName: op.clerkName.trim(),
@@ -258,7 +262,7 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
       bytes = doc.bytes;
       pages = doc.pages;
     } else {
-      const mode = op.requesterMode || (op.requesterSignature || op.signatures?.requester ? 'signature' : 'text');
+      const mode = normalizedRequesterMode(op);
       const reqSig =
         mode === 'signature'
           ? await readPng(fs, op.requesterSignature || op.signatures?.requester)
@@ -423,9 +427,11 @@ export async function saveOperationSignature(
     updatedAt: new Date().toISOString(),
   };
   if (key === 'requester' && op.type !== 'manifest') {
+    const wasSite = op.requesterMode === 'site' || op.requesterMode === 'cost_center';
+    const typedName = wasSite ? '' : (op.requesterName || op.requesterText || '').trim();
     patch.requesterMode = 'signature';
     patch.requesterSignature = path;
-    patch.requesterName = '';
+    patch.requesterName = typedName;
     patch.requesterText = '';
   }
   await repo.updateOperationFields(opId, patch);

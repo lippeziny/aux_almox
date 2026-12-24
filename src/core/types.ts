@@ -2,6 +2,14 @@ export type OperationType = 'withdrawal' | 'transfer' | 'manifest';
 export type OperationStatus = 'draft' | 'finalized' | 'sent_printed' | 'cancelled';
 export type ItemSource = 'stock' | 'sap' | 'manual';
 export type SignatureKey = 'requester' | 'authorizer' | 'clerk';
+export type SignatureTag = 'solicitante' | 'autorizador' | 'almoxarife' | 'entregue_por' | 'retirador';
+export interface SignatureBox {
+  xPct: number;
+  yPct: number;
+  wPct: number;
+  hPct: number;
+}
+export type SignatureBoxes = Partial<Record<SignatureTag, SignatureBox>>;
 export type ImportKind = 'stock' | 'sap';
 export type TemplateKind = 'requisition' | 'manifest';
 export type RequesterMode = 'signature' | 'site' | 'text' | 'cost_center';
@@ -156,6 +164,7 @@ export interface DocTemplate {
   filePath: string;
   cellMappingJson: string;
   headerValuesJson?: string;
+  signatureBoxesJson?: string;
 }
 
 export interface CustomTemplate {
@@ -165,7 +174,19 @@ export interface CustomTemplate {
   filePath: string;
   tagsJson: string;
   headerValuesJson?: string;
+  signatureBoxesJson?: string;
   createdAt: string;
+}
+
+export interface SignatureSlot {
+  tag: SignatureTag;
+  sheet: string;
+  cell: string;
+  mergeRef: string;
+  cols: number;
+  rows: number;
+  nativeWidth: number;
+  nativeHeight: number;
 }
 
 export interface TemplateLabels {
@@ -175,6 +196,7 @@ export interface TemplateLabels {
   hasItemTags: boolean;
   signatureWarnings: string[];
   headerTags: string[];
+  signatureSlots: SignatureSlot[];
 }
 
 export interface SearchResult {

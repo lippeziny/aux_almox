@@ -158,6 +158,14 @@ CREATE TABLE IF NOT EXISTS custom_template (
 );
 `,
   },
+  {
+    version: 4,
+    name: 'phase-1-3-signatures-layout',
+    sql: `
+ALTER TABLE doc_template ADD COLUMN signature_boxes_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE custom_template ADD COLUMN signature_boxes_json TEXT NOT NULL DEFAULT '';
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

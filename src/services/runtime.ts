@@ -52,7 +52,7 @@ export async function restoreDefaultTemplate(repo: Repo, fs: FileStore, kind: Te
   const bytes = await readBundledTemplate(kind);
   const path = TEMPLATE_FILES[kind];
   await fs.write(path, bytes);
-  await repo.upsertTemplate(kind, path, JSON.stringify(templateMapping(kind)), JSON.stringify(defaultHeaderValues(kind)));
+  await repo.upsertTemplate(kind, path, JSON.stringify(templateMapping(kind)), JSON.stringify(defaultHeaderValues(kind)), '');
 }
 
 export async function ensureTemplates(repo: Repo, fs: FileStore): Promise<void> {
@@ -63,10 +63,10 @@ export async function ensureTemplates(repo: Repo, fs: FileStore): Promise<void> 
     await restoreDefaultTemplate(repo, fs, kind);
   }
   const phase = await repo.getSetting('templates_phase');
-  if (phase !== '1.2') {
+  if (phase !== '1.3') {
     await restoreDefaultTemplate(repo, fs, 'requisition');
     await restoreDefaultTemplate(repo, fs, 'manifest');
-    await repo.setSetting('templates_phase', '1.2');
+    await repo.setSetting('templates_phase', '1.3');
   }
 }
 

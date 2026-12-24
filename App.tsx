@@ -19,6 +19,7 @@ import { ImportScreen } from './src/screens/ImportScreen';
 import { OperationEditorScreen } from './src/screens/OperationEditorScreen';
 import { ClosingScreen } from './src/screens/ClosingScreen';
 import { SignatureScreen } from './src/screens/SignatureScreen';
+import { SignatureLayoutScreen } from './src/screens/SignatureLayoutScreen';
 import { ResultScreen } from './src/screens/ResultScreen';
 import { HistoryScreen } from './src/screens/HistoryScreen';
 import { OperationDetailScreen } from './src/screens/OperationDetailScreen';
@@ -108,8 +109,9 @@ export default function App() {
             <Stack.Screen
               name="Signature"
               component={SignatureScreen}
-              options={{ animation: 'slide_from_bottom', presentation: 'fullScreenModal' }}
+              options={{ animation: 'slide_from_bottom', presentation: 'fullScreenModal', gestureEnabled: false }}
             />
+            <Stack.Screen name="SignatureLayout" component={SignatureLayoutScreen} />
             <Stack.Screen name="Result" component={ResultScreen} />
             <Stack.Screen name="History" component={HistoryScreen} />
             <Stack.Screen name="OperationDetail" component={OperationDetailScreen} />

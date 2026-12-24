@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { PanResponder, StyleSheet, Text, View } from 'react-native';
+import { PanResponder, Platform, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
@@ -28,45 +28,23 @@ export function SignatureScreen({ navigation, route }: Props) {
 
   const strokesRef = useRef<string[]>([]);
   const currentRef = useRef<string | null>(null);
-  const pointsRef = useRef<string>('');
+  const outsideRef = useRef(false);
+  const sizeRef = useRef({ width: 0, height: 0 });
   const svgRef = useRef<Svg>(null);
   const savingRef = useRef(false);
 
-  const panResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
-        onPanResponderTerminationRequest: () => false,
-        onShouldBlockNativeResponder: () => true,
-        onPanResponderGrant: (evt) => {
-          const { locationX, locationY } = evt.nativeEvent;
-          const p = `M ${fmt(locationX)} ${fmt(locationY)}`;
-          pointsRef.current = p;
-          currentRef.current = p;
-          setCurrent(p);
-        },
-        onPanResponderMove: (evt) => {
-          const { locationX, locationY } = evt.nativeEvent;
-          const prev = pointsRef.current;
-          const next = `${prev} L ${fmt(locationX)} ${fmt(locationY)}`;
-          pointsRef.current = next;
-          currentRef.current = next;
-          setCurrent(next);
-        },
-        onPanResponderRelease: () => {
-          finishStroke();
-        },
-        onPanResponderTerminate: () => {
-          finishStroke();
-        },
-      }),
-    [],
-  );
+  const hasInk = strokes.length > 0 || current !== null;
+
+  function clampPoint(x: number, y: number) {
+    const { width, height } = sizeRef.current;
+    return {
+      x: Math.max(0, Math.min(Math.max(0, width - 1), x)),
+      y: Math.max(0, Math.min(Math.max(0, height - 1), y)),
+    };
+  }
 
   function finishStroke() {
     const p = currentRef.current;
-    pointsRef.current = '';
     currentRef.current = null;
     setCurrent(null);
     if (!p) return;
@@ -76,17 +54,88 @@ export function SignatureScreen({ navigation, route }: Props) {
     setStrokes(next);
   }
 
+  function handlePoint(x: number, y: number) {
+    const { width, height } = sizeRef.current;
+    if (width <= 0 || height <= 0) return;
+    const inside = x >= 0 && x <= width && y >= 0 && y <= height;
+    if (!inside) {
+      if (currentRef.current) {
+        const edge = clampPoint(x, y);
+        const ended = `${currentRef.current} L ${fmt(edge.x)} ${fmt(edge.y)}`;
+        currentRef.current = ended;
+        finishStroke();
+      }
+      outsideRef.current = true;
+      return;
+    }
+    const point = `M ${fmt(x)} ${fmt(y)}`;
+    if (outsideRef.current || !currentRef.current) {
+      outsideRef.current = false;
+      currentRef.current = point;
+      setCurrent(point);
+      return;
+    }
+    const next = `${currentRef.current} L ${fmt(x)} ${fmt(y)}`;
+    currentRef.current = next;
+    setCurrent(next);
+  }
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onStartShouldSetPanResponderCapture: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponderCapture: () => true,
+        onPanResponderTerminationRequest: () => false,
+        onShouldBlockNativeResponder: () => true,
+        onPanResponderGrant: (evt) => {
+          outsideRef.current = false;
+          const { locationX, locationY } = evt.nativeEvent;
+          handlePoint(locationX, locationY);
+        },
+        onPanResponderMove: (evt) => {
+          const { locationX, locationY } = evt.nativeEvent;
+          handlePoint(locationX, locationY);
+        },
+        onPanResponderRelease: () => {
+          outsideRef.current = false;
+          finishStroke();
+        },
+        onPanResponderTerminate: () => {
+          outsideRef.current = false;
+          finishStroke();
+        },
+      }),
+    [],
+  );
+
   const clear = () => {
     strokesRef.current = [];
-    pointsRef.current = '';
     currentRef.current = null;
+    outsideRef.current = false;
     setStrokes([]);
     setCurrent(null);
   };
 
+  const undoLast = () => {
+    if (currentRef.current || strokesRef.current.length === 0) return;
+    const next = strokesRef.current.slice(0, -1);
+    strokesRef.current = next;
+    setStrokes(next);
+  };
+
+  const cancel = () => {
+    if (savingRef.current) return;
+    navigation.goBack();
+  };
+
   const save = () => {
     if (savingRef.current) return;
-    if (strokesRef.current.length === 0) return;
+    if (strokesRef.current.length === 0) {
+      setError('Desenhe a assinatura antes de concluir.');
+      return;
+    }
     const svg = svgRef.current;
     if (!svg) {
       setError('Não foi possível preparar a área de assinatura.');
@@ -117,8 +166,6 @@ export function SignatureScreen({ navigation, route }: Props) {
     }
   };
 
-  const hasInk = strokes.length > 0 || current !== null;
-
   return (
     <View style={styles.root}>
       <SafeAreaView style={styles.safe} edges={['top', 'left', 'right', 'bottom']}>
@@ -127,13 +174,20 @@ export function SignatureScreen({ navigation, route }: Props) {
             eyebrow="ASSINATURA"
             title={title}
             subtitle={subtitle || 'Assine com o dedo na área abaixo'}
-            onBack={() => navigation.goBack()}
+            onBack={cancel}
           />
         </View>
         <View style={styles.body}>
           <View
-            style={styles.pad}
-            onLayout={(e) => setSize({ width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height })}
+            style={[
+              styles.pad,
+              Platform.OS === 'web' ? ({ touchAction: 'none', overscrollBehavior: 'none' } as any) : null,
+            ]}
+            onLayout={(e) => {
+              const next = { width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height };
+              sizeRef.current = next;
+              setSize(next);
+            }}
             {...panResponder.panHandlers}
             accessible
             accessibilityLabel="Área de assinatura. Desenhe sua assinatura com o dedo."
@@ -178,12 +232,12 @@ export function SignatureScreen({ navigation, route }: Props) {
             ) : null}
           </View>
           <Text style={styles.tip}>
-            A assinatura é opcional. Ela é gravada como imagem e entra no quadro de assinatura do formulário.
+            O traço termina na borda e a tela não rola. Toque em Concluir para gravar a assinatura no formulário.
           </Text>
         </View>
         <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, space.lg) }]}>
           <BigButton
-            label="Salvar assinatura"
+            label="Concluir"
             icon="check"
             rightIcon={null}
             variant="primary"
@@ -193,14 +247,35 @@ export function SignatureScreen({ navigation, route }: Props) {
             onPress={save}
             testID="save-signature"
           />
+          <View style={styles.footerRow}>
+            <BigButton
+              label="Limpar"
+              icon="undo"
+              rightIcon={null}
+              variant="secondary"
+              disabled={!hasInk || saving}
+              onPress={clear}
+              style={styles.footerHalf}
+              testID="clear-signature"
+            />
+            <BigButton
+              label="Desfazer último traço"
+              icon="undo"
+              rightIcon={null}
+              variant="secondary"
+              disabled={strokes.length === 0 || saving}
+              onPress={undoLast}
+              style={styles.footerHalf}
+              testID="undo-signature"
+            />
+          </View>
           <BigButton
-            label="Limpar"
-            icon="undo"
+            label="Cancelar"
             rightIcon={null}
-            variant="secondary"
-            disabled={!hasInk || saving}
-            onPress={clear}
-            testID="clear-signature"
+            variant="ghost"
+            disabled={saving}
+            onPress={cancel}
+            testID="cancel-signature"
           />
         </View>
       </SafeAreaView>
@@ -221,7 +296,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   safe: { flex: 1 },
   headerPad: { paddingHorizontal: space.xl - 4, paddingTop: space.lg },
-  body: { flex: 1, paddingHorizontal: space.xl - 4, paddingBottom: space.md },
+  body: { flex: 1, paddingHorizontal: space.xl - 4, paddingBottom: space.sm },
   pad: {
     flex: 1,
     minHeight: 200,
@@ -244,13 +319,15 @@ const styles = StyleSheet.create({
   },
   placeholder: { position: 'absolute' },
   placeholderText: { fontSize: 22, color: colors.line, fontWeight: '700' },
-  tip: { fontSize: 18, color: colors.muted, lineHeight: 25, marginTop: space.md },
+  tip: { fontSize: 18, color: colors.muted, lineHeight: 25, marginTop: space.sm },
   footer: {
     paddingHorizontal: space.xl - 4,
-    paddingTop: space.md,
+    paddingTop: space.sm,
     borderTopWidth: 2,
     borderTopColor: colors.line,
     backgroundColor: colors.bg,
     gap: space.sm,
   },
+  footerRow: { flexDirection: 'row', gap: space.sm },
+  footerHalf: { flex: 1 },
 });

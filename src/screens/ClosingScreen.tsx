@@ -30,7 +30,7 @@ import {
 import { Icon } from '../ui/icons';
 import { colors, mono, radius, space } from '../theme';
 import { useReloadOnFocus, useToast } from '../ui/hooks';
-import type { Operation, RequesterMode, SignatureKey, Site, StockEntry, Warehouse } from '../core/types';
+import type { Operation, SignatureKey, Site, StockEntry, Warehouse } from '../core/types';
 import { normalizeText } from '../core/text';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Closing'>;
@@ -39,6 +39,7 @@ type NameKey = 'requesterName' | 'authorizerName' | 'clerkName';
 type NamesState = Record<NameKey, string>;
 
 const EMPTY_NAMES: NamesState = { requesterName: '', authorizerName: '', clerkName: '' };
+type ClosingRequesterMode = 'signature' | 'site';
 
 export function ClosingScreen({ navigation, route }: Props) {
   const { opId } = route.params;
@@ -48,7 +49,7 @@ export function ClosingScreen({ navigation, route }: Props) {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [sites, setSites] = useState<Site[]>([]);
   const [names, setNames] = useState<NamesState>(EMPTY_NAMES);
-  const [requesterMode, setRequesterMode] = useState<RequesterMode>('text');
+  const [requesterMode, setRequesterMode] = useState<ClosingRequesterMode>('signature');
   const [requesterText, setRequesterText] = useState('');
   const [newSite, setNewSite] = useState('');
   const [siteError, setSiteError] = useState<string | null>(null);
@@ -67,10 +68,11 @@ export function ClosingScreen({ navigation, route }: Props) {
   requesterRef.current = requesterText;
 
   const load = useCallback(async () => {
-    const [o, w, siteList] = await Promise.all([
+    const [o, w, siteList, savedUserName] = await Promise.all([
       repo.getOperation(opId),
       repo.listWarehouses(false, true),
       repo.listSites(),
+      repo.getSetting('user_name'),
     ]);
     setWarehouses(w);
     setSites(siteList);
@@ -82,16 +84,15 @@ export function ClosingScreen({ navigation, route }: Props) {
     setOp(o);
     if (!initialized.current) {
       initialized.current = true;
+      const mode: ClosingRequesterMode =
+        o.requesterMode === 'site' || o.requesterMode === 'cost_center' ? 'site' : 'signature';
       setNames({
-        requesterName: o.requesterName ?? '',
+        requesterName: mode === 'signature' ? (o.requesterName || o.requesterText || '').trim() : '',
         authorizerName: o.authorizerName ?? '',
-        clerkName: o.clerkName ?? '',
+        clerkName: (o.clerkName ?? '').trim() || (savedUserName ?? '').trim(),
       });
-      const rawMode: RequesterMode =
-        o.requesterMode || (o.requesterSignature || o.signatures?.requester ? 'signature' : 'text');
-      const mode: RequesterMode = rawMode === 'cost_center' ? 'site' : rawMode;
       setRequesterMode(mode);
-      setRequesterText(mode === 'site' || mode === 'text' ? o.requesterText || o.requesterName || '' : '');
+      setRequesterText(mode === 'site' ? (o.requesterText || o.requesterName || '').trim() : '');
     }
     setLoading(false);
   }, [repo, opId]);
@@ -105,24 +106,29 @@ export function ClosingScreen({ navigation, route }: Props) {
     }
   };
 
-  const saveRequester = async (mode: RequesterMode, text: string) => {
+  const saveRequester = async (mode: ClosingRequesterMode, text: string) => {
     const current = opRef.current;
     if (!current) return;
     const clean = text.trim();
     const signatures = { ...(current.signatures ?? {}) };
-    if (mode !== 'signature') delete signatures.requester;
+    if (mode === 'site') delete signatures.requester;
+    const personName = namesRef.current.requesterName.trim();
     const patch: Parameters<typeof repo.updateOperationFields>[1] = {
       requesterMode: mode,
-      requesterText: mode === 'signature' ? '' : clean,
-      requesterName: mode === 'signature' ? '' : clean,
+      requesterText: mode === 'site' ? clean : '',
+      requesterName: mode === 'site' ? clean : personName,
       signatures,
-      requesterSignature: mode === 'signature' ? current.requesterSignature ?? null : null,
+      requesterSignature: mode === 'site' ? null : current.requesterSignature ?? null,
       updatedAt: nowIso(),
     };
     setRequesterMode(mode);
-    setRequesterText(mode === 'signature' ? '' : clean);
+    setRequesterText(mode === 'site' ? clean : '');
     setOp((prev) => (prev ? { ...prev, ...patch } as Operation : prev));
-    await repo.updateOperationFields(opId, patch);
+    try {
+      await repo.updateOperationFields(opId, patch);
+    } catch {
+      // os campos serão salvos novamente ao gerar o Excel
+    }
   };
 
   const addAndChooseSite = async () => {
@@ -191,13 +197,16 @@ export function ClosingScreen({ navigation, route }: Props) {
         merged = { ...current, ...trimmed };
       } else {
         const text = requesterRef.current.trim();
+        const personName = namesRef.current.requesterName.trim();
         const signatures = { ...(current.signatures ?? {}) };
-        if (requesterMode !== 'signature') delete signatures.requester;
+        if (requesterMode === 'site') delete signatures.requester;
         patch = {
           requesterMode,
-          requesterText: requesterMode === 'signature' ? '' : text,
-          requesterName: requesterMode === 'signature' ? '' : text,
-          requesterSignature: requesterMode === 'signature' ? current.requesterSignature ?? null : null,
+          requesterText: requesterMode === 'site' ? text : '',
+          requesterName: requesterMode === 'site' ? text : personName,
+          authorizerName: namesRef.current.authorizerName.trim(),
+          clerkName: namesRef.current.clerkName.trim(),
+          requesterSignature: requesterMode === 'site' ? null : current.requesterSignature ?? null,
           signatures,
           updatedAt: nowIso(),
         };
@@ -434,35 +443,41 @@ export function ClosingScreen({ navigation, route }: Props) {
           <>
             <SectionLabel>Solicitante</SectionLabel>
             <Card style={styles.formCard}>
-              <Text style={styles.formHint}>Escolha como o solicitante aparece no documento.</Text>
+              <Text style={styles.formHint}>
+                Pessoa: informe o nome legível e assine. Obra: escolha a obra na lista.
+              </Text>
               <View style={styles.modeRow}>
                 <Chip
-                  label="Assinar na tela"
+                  label="Pessoa"
                   icon="signature"
                   selected={requesterMode === 'signature'}
                   onPress={() => void saveRequester('signature', '')}
-                  accessibilityLabel="Solicitante por assinatura na tela"
+                  accessibilityLabel="Solicitante por pessoa"
                 />
                 <Chip
-                  label="Escolher obra"
+                  label="Obra"
                   icon="list"
                   selected={requesterMode === 'site'}
                   onPress={() => void saveRequester('site', requesterRef.current)}
                   accessibilityLabel="Solicitante por obra"
                 />
-                <Chip
-                  label="Digitar nome"
-                  icon="edit"
-                  selected={requesterMode === 'text'}
-                  onPress={() => void saveRequester('text', requesterRef.current)}
-                  accessibilityLabel="Solicitante por nome digitado"
-                />
               </View>
 
               {requesterMode === 'signature' ? (
                 <>
-                  <Text style={styles.formHint}>
-                    Toque em “Assinar na tela”. A assinatura entra no espaço do solicitante no Excel.
+                  <Field
+                    label="Nome legível do solicitante"
+                    required
+                    value={names.requesterName}
+                    onChangeText={(t) => setNames((prev) => ({ ...prev, requesterName: t }))}
+                    onBlur={() => void persistName('requesterName')}
+                    placeholder="Digite o nome"
+                    hint="O nome aparece na linha Nome legível do formulário."
+                    autoCapitalize="words"
+                    returnKeyType="done"
+                  />
+                  <Text style={styles.signStatus}>
+                    {requesterSigned ? 'Assinatura registrada.' : 'Ainda sem assinatura.'}
                   </Text>
                   <BigButton
                     label={requesterSigned ? 'Refazer assinatura do solicitante' : 'Assinar solicitante'}
@@ -474,7 +489,7 @@ export function ClosingScreen({ navigation, route }: Props) {
                         opId,
                         sigKey: 'requester',
                         title: 'Solicitante',
-                        subtitle: 'Assine para registrar o solicitante',
+                        subtitle: names.requesterName.trim() || 'Assine para registrar o solicitante',
                       })
                     }
                     style={styles.signBtn}
@@ -490,10 +505,11 @@ export function ClosingScreen({ navigation, route }: Props) {
                     />
                   ) : null}
                 </>
-              ) : requesterMode === 'site' || requesterMode === 'cost_center' ? (
+              ) : (
                 <>
                   <Field
                     label="Obra do solicitante"
+                    required
                     value={requesterText}
                     onChangeText={setRequesterText}
                     onBlur={() => void saveRequester('site', requesterRef.current)}
@@ -534,26 +550,96 @@ export function ClosingScreen({ navigation, route }: Props) {
                     onPress={() => void addAndChooseSite()}
                   />
                 </>
-              ) : (
-                <Field
-                  label="Nome do solicitante"
-                  value={requesterText}
-                  onChangeText={setRequesterText}
-                  onBlur={() => void saveRequester('text', requesterRef.current)}
-                  placeholder="Digite o nome"
-                  hint="O nome aparece centralizado acima da linha do solicitante."
-                  autoCapitalize="words"
-                  returnKeyType="done"
-                />
               )}
             </Card>
 
-            <SectionLabel>Assinaturas</SectionLabel>
-            <Text style={styles.formHint}>
-              Autorizada por e Almoxarife são registrados somente pela assinatura na tela.
-            </Text>
-            {sigCard('authorizer', 'Autorizada por', !!op.signatures.authorizer, 'Somente assinatura na tela, sem nome digitado.')}
-            {sigCard('clerk', 'Almoxarife', !!op.signatures.clerk, 'Somente assinatura na tela, sem nome digitado.')}
+            <SectionLabel>Autorizada por (opcional)</SectionLabel>
+            <Card style={styles.formCard}>
+              <Field
+                label="Nome legível da autorizada por"
+                value={names.authorizerName}
+                onChangeText={(t) => setNames((prev) => ({ ...prev, authorizerName: t }))}
+                onBlur={() => void persistName('authorizerName')}
+                placeholder="Nome legível"
+                hint="Opcional. Pode informar o nome, a assinatura ou ambos."
+                autoCapitalize="words"
+                returnKeyType="done"
+              />
+              <Text style={styles.signStatus}>
+                {op.signatures.authorizer ? 'Assinatura registrada.' : 'Sem assinatura.'}
+              </Text>
+              <BigButton
+                label={op.signatures.authorizer ? 'Refazer assinatura' : 'Assinar'}
+                icon="signature"
+                rightIcon={null}
+                variant={op.signatures.authorizer ? 'secondary' : 'primary'}
+                onPress={() =>
+                  navigation.navigate('Signature', {
+                    opId,
+                    sigKey: 'authorizer',
+                    title: 'Autorizada por',
+                    subtitle: names.authorizerName.trim() || 'Assinatura opcional',
+                  })
+                }
+                style={styles.signBtn}
+              />
+              {op.signatures.authorizer ? (
+                <BigButton
+                  label="Remover assinatura"
+                  icon="trash"
+                  rightIcon={null}
+                  variant="ghost"
+                  disabled={removing}
+                  onPress={() => void removeSignature('authorizer')}
+                />
+              ) : null}
+            </Card>
+
+            <SectionLabel>Almoxarife (nome ou assinatura)</SectionLabel>
+            <Card style={styles.formCard}>
+              <Field
+                label="Nome legível do almoxarife"
+                value={names.clerkName}
+                onChangeText={(t) => setNames((prev) => ({ ...prev, clerkName: t }))}
+                onBlur={() => void persistName('clerkName')}
+                placeholder="Nome legível"
+                hint="Obrigatório: preencha o nome ou assine."
+                autoCapitalize="words"
+                returnKeyType="done"
+              />
+              <Text style={styles.signStatus}>
+                {op.signatures.clerk
+                  ? 'Assinatura registrada.'
+                  : names.clerkName.trim()
+                    ? 'Nome preenchido.'
+                    : 'Preencha o nome ou assine.'}
+              </Text>
+              <BigButton
+                label={op.signatures.clerk ? 'Refazer assinatura do almoxarife' : 'Assinar almoxarife'}
+                icon="signature"
+                rightIcon={null}
+                variant={op.signatures.clerk ? 'secondary' : 'primary'}
+                onPress={() =>
+                  navigation.navigate('Signature', {
+                    opId,
+                    sigKey: 'clerk',
+                    title: 'Almoxarife',
+                    subtitle: names.clerkName.trim() || 'Assine na tela com o dedo',
+                  })
+                }
+                style={styles.signBtn}
+              />
+              {op.signatures.clerk ? (
+                <BigButton
+                  label="Remover assinatura do almoxarife"
+                  icon="trash"
+                  rightIcon={null}
+                  variant="ghost"
+                  disabled={removing}
+                  onPress={() => void removeSignature('clerk')}
+                />
+              ) : null}
+            </Card>
             {warehouses.length === 0 ? (
               <Text style={styles.formHint}>
                 Nenhum depósito sob sua responsabilidade. Marque os depósitos em Configurações antes de finalizar baixas ou transferências.
@@ -632,6 +718,7 @@ const styles = StyleSheet.create({
   signBadgeText: { fontSize: 17, fontWeight: '800', color: colors.white },
   signHint: { fontSize: 18, color: colors.muted, marginTop: space.xs, lineHeight: 25 },
   signBtn: { marginTop: space.md },
+  signStatus: { fontSize: 18, color: colors.muted, marginTop: space.xs, lineHeight: 25 },
   bodyText: { fontSize: 20, color: colors.inkSoft, lineHeight: 28 },
   mb: { marginBottom: space.md },
   warnItem: { fontSize: 19, color: colors.ink, lineHeight: 27, marginBottom: space.xs },

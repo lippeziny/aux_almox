@@ -807,7 +807,7 @@ export class Repo {
   }
 
   async getTemplate(kind: TemplateKind): Promise<DocTemplate | null> {
-    const row = await this.db.get<{ id: number; kind: TemplateKind; file_path: string; cell_mapping_json: string; header_values_json?: string }>(
+    const row = await this.db.get<{ id: number; kind: TemplateKind; file_path: string; cell_mapping_json: string; header_values_json?: string; signature_boxes_json?: string }>(
       'SELECT * FROM doc_template WHERE kind = ?',
       [kind],
     );
@@ -818,14 +818,15 @@ export class Repo {
       filePath: row.file_path,
       cellMappingJson: row.cell_mapping_json,
       headerValuesJson: row.header_values_json ?? '',
+      signatureBoxesJson: row.signature_boxes_json ?? '',
     };
   }
 
-  async upsertTemplate(kind: TemplateKind, filePath: string, cellMappingJson: string, headerValuesJson?: string): Promise<void> {
-    if (headerValuesJson !== undefined) {
+  async upsertTemplate(kind: TemplateKind, filePath: string, cellMappingJson: string, headerValuesJson?: string, signatureBoxesJson?: string): Promise<void> {
+    if (headerValuesJson !== undefined || signatureBoxesJson !== undefined) {
       await this.db.run(
-        "INSERT INTO doc_template (kind, file_path, cell_mapping_json, header_values_json) VALUES (?, ?, ?, ?) ON CONFLICT(kind) DO UPDATE SET file_path = excluded.file_path, cell_mapping_json = excluded.cell_mapping_json, header_values_json = excluded.header_values_json",
-        [kind, filePath, cellMappingJson, headerValuesJson],
+        "INSERT INTO doc_template (kind, file_path, cell_mapping_json, header_values_json, signature_boxes_json) VALUES (?, ?, ?, ?, ?) ON CONFLICT(kind) DO UPDATE SET file_path = excluded.file_path, cell_mapping_json = excluded.cell_mapping_json, header_values_json = excluded.header_values_json, signature_boxes_json = excluded.signature_boxes_json",
+        [kind, filePath, cellMappingJson, headerValuesJson ?? '', signatureBoxesJson ?? ''],
       );
       return;
     }
@@ -839,13 +840,17 @@ export class Repo {
     await this.db.run('UPDATE doc_template SET header_values_json = ? WHERE kind = ?', [headerValuesJson, kind]);
   }
 
+  async updateTemplateSignatureBoxes(kind: TemplateKind, signatureBoxesJson: string): Promise<void> {
+    await this.db.run('UPDATE doc_template SET signature_boxes_json = ? WHERE kind = ?', [signatureBoxesJson, kind]);
+  }
+
   async listCustomTemplates(kind?: TemplateKind): Promise<CustomTemplate[]> {
     const rows = kind
-      ? await this.db.all<{ id: number; kind: TemplateKind; name: string; file_path: string; tags_json: string; header_values_json: string; created_at: string }>(
+      ? await this.db.all<{ id: number; kind: TemplateKind; name: string; file_path: string; tags_json: string; header_values_json: string; signature_boxes_json?: string; created_at: string }>(
           'SELECT * FROM custom_template WHERE kind = ? ORDER BY id DESC',
           [kind],
         )
-      : await this.db.all<{ id: number; kind: TemplateKind; name: string; file_path: string; tags_json: string; header_values_json: string; created_at: string }>(
+      : await this.db.all<{ id: number; kind: TemplateKind; name: string; file_path: string; tags_json: string; header_values_json: string; signature_boxes_json?: string; created_at: string }>(
           'SELECT * FROM custom_template ORDER BY id DESC',
         );
     return rows.map((r) => ({
@@ -855,6 +860,7 @@ export class Repo {
       filePath: r.file_path,
       tagsJson: r.tags_json,
       headerValuesJson: r.header_values_json,
+      signatureBoxesJson: r.signature_boxes_json ?? '',
       createdAt: r.created_at,
     }));
   }
@@ -865,21 +871,24 @@ export class Repo {
     filePath: string;
     tagsJson: string;
     headerValuesJson: string;
+    signatureBoxesJson?: string;
     createdAt?: string;
   }): Promise<CustomTemplate> {
     const createdAt = input.createdAt ?? nowIso();
+    const signatureBoxesJson = input.signatureBoxesJson ?? '';
     const res = await this.db.run(
-      'INSERT INTO custom_template (kind, name, file_path, tags_json, header_values_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [input.kind, input.name.trim(), input.filePath, input.tagsJson, input.headerValuesJson, createdAt],
+      'INSERT INTO custom_template (kind, name, file_path, tags_json, header_values_json, signature_boxes_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [input.kind, input.name.trim(), input.filePath, input.tagsJson, input.headerValuesJson, signatureBoxesJson, createdAt],
     );
-    return { id: res.lastInsertRowId, kind: input.kind, name: input.name.trim(), filePath: input.filePath, tagsJson: input.tagsJson, headerValuesJson: input.headerValuesJson, createdAt };
+    return { id: res.lastInsertRowId, kind: input.kind, name: input.name.trim(), filePath: input.filePath, tagsJson: input.tagsJson, headerValuesJson: input.headerValuesJson, signatureBoxesJson, createdAt };
   }
 
-  async updateCustomTemplate(id: number, patch: { name?: string; headerValuesJson?: string }): Promise<void> {
+  async updateCustomTemplate(id: number, patch: { name?: string; headerValuesJson?: string; signatureBoxesJson?: string }): Promise<void> {
     const sets: string[] = [];
     const params: SqlParam[] = [];
     if (patch.name !== undefined) { sets.push('name = ?'); params.push(patch.name.trim()); }
     if (patch.headerValuesJson !== undefined) { sets.push('header_values_json = ?'); params.push(patch.headerValuesJson); }
+    if (patch.signatureBoxesJson !== undefined) { sets.push('signature_boxes_json = ?'); params.push(patch.signatureBoxesJson); }
     if (sets.length === 0) return;
     params.push(id);
     await this.db.run('UPDATE custom_template SET ' + sets.join(', ') + ' WHERE id = ?', params);

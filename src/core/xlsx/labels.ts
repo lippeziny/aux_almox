@@ -1,6 +1,6 @@
 import { unzipSync, zipSync } from 'fflate';
 import { formatMoneyBr, formatNumberBr, isoToBr, pad2, roundTo, toIsoDate } from '../format';
-import type { TemplateKind, TemplateLabels } from '../types';
+import type { SignatureBox, SignatureBoxes, SignatureSlot, SignatureTag, TemplateKind, TemplateLabels } from '../types';
 import { addDrawingRef, decodeXml, escapeXml, parseRelationships, parseSheetEntries, resolveTarget } from './xml';
 import { extractSharedStrings } from './xml';
 import { expandItemRows, removeCalcChainFromFiles, validateXlsx, type Anchor } from './writer';
@@ -30,6 +30,7 @@ export interface LabelBuildContext {
   destinationWarehouse?: string;
   requesterName?: string;
   requesterMode?: string;
+  signatureBoxes?: SignatureBoxes;
   requesterText?: string;
   requesterSignature?: Uint8Array | null;
   authorizerName?: string;
@@ -59,8 +60,11 @@ export const KNOWN_TAGS = [
   'deposito_origem',
   'deposito_destino',
   'solicitante',
+  'solicitante_nome',
   'autorizador',
+  'autorizador_nome',
   'almoxarife',
+  'almoxarife_nome',
   'entregue_por',
   'retirador',
   'data_retirada',
@@ -100,8 +104,14 @@ const ALIASES: Record<string, string> = {
   deposito_origem: 'deposito_origem',
   deposito_destino: 'deposito_destino',
   solicitante: 'solicitante',
+  solicitante_nome: 'solicitante_nome',
+  nome_solicitante: 'solicitante_nome',
   autorizador: 'autorizador',
+  autorizador_nome: 'autorizador_nome',
+  nome_autorizador: 'autorizador_nome',
   almoxarife: 'almoxarife',
+  almoxarife_nome: 'almoxarife_nome',
+  nome_almoxarife: 'almoxarife_nome',
   entregue_por: 'entregue_por',
   retirador: 'retirador',
   item: 'item',
@@ -270,12 +280,17 @@ export function analyzeTemplate(bytes: Uint8Array): TemplateLabels {
   const itemTags = new Set<string>();
   const headerTags = new Set<string>();
   const signatureWarnings = new Set<string>();
+  const signatureSlots: SignatureSlot[] = [];
+  const seenSlots = new Set<string>();
   for (const sheet of workbookSheets(files)) {
     const xml = dec.decode(files[sheet.path]);
     const merges = getMergeMap(xml);
+    const metrics = sheetMetrics(xml);
     for (const cell of parseSheetCells(xml, shared)) {
       if (!cell.text.includes('{')) continue;
-      for (const tag of extractTagsFromText(cell.text)) {
+      const tags = extractTagsFromText(cell.text);
+      const stripped = cell.text.replace(TAG_RE, '').replace(/[_\\)\s\n\r]+/g, '');
+      for (const tag of tags) {
         if ((KNOWN_TAGS as readonly string[]).includes(tag.canonical)) {
           recognized.add(tag.canonical);
           if ((ITEM_TAGS as readonly string[]).includes(tag.canonical)) itemTags.add(tag.canonical);
@@ -287,6 +302,30 @@ export function analyzeTemplate(bytes: Uint8Array): TemplateLabels {
               signatureWarnings.add(
                 `A célula ${cell.ref} da aba "${sheet.name}" tem espaço pequeno para a assinatura {${tag.raw}}. Use uma célula mesclada com pelo menos 2 colunas.`,
               );
+            }
+            if (stripped === '') {
+              const key = `${sheet.name}|${cell.ref}|${tag.canonical}`;
+              if (!seenSlots.has(key)) {
+                seenSlots.add(key);
+                const c1 = r?.c1 ?? cell.col;
+                const c2 = r?.c2 ?? c1;
+                const r1 = r?.r1 ?? cell.row;
+                const r2 = r?.r2 ?? r1;
+                let w = 0;
+                for (let c = c1; c <= c2; c++) w += colEmu(metrics, c);
+                let h = 0;
+                for (let rr = r1; rr <= r2; rr++) h += rowEmu(metrics, rr);
+                signatureSlots.push({
+                  tag: tag.canonical as SignatureTag,
+                  sheet: sheet.name,
+                  cell: cell.ref,
+                  mergeRef: r ? `${cell.ref}:${colLetter(r.c2)}${r.r2}` : cell.ref,
+                  cols: c2 - c1 + 1,
+                  rows: r2 - r1 + 1,
+                  nativeWidth: Math.max(1, w),
+                  nativeHeight: Math.max(1, h),
+                });
+              }
             }
           }
         } else {
@@ -302,11 +341,40 @@ export function analyzeTemplate(bytes: Uint8Array): TemplateLabels {
     hasItemTags: itemTags.size > 0,
     signatureWarnings: Array.from(signatureWarnings),
     headerTags: Array.from(headerTags),
+    signatureSlots,
   };
 }
 
 function isSignatureTag(canonical: string): boolean {
   return ['solicitante', 'autorizador', 'almoxarife', 'entregue_por', 'retirador'].includes(canonical);
+}
+
+export const DEFAULT_SIGNATURE_BOX: SignatureBox = { xPct: 5, yPct: 5, wPct: 90, hPct: 90 };
+
+export function normalizeSignatureBox(box: Partial<SignatureBox> | null | undefined): SignatureBox {
+  const n = (v: unknown, fallback: number) => {
+    const x = typeof v === 'number' ? v : Number(v);
+    return Number.isFinite(x) ? x : fallback;
+  };
+  const wPct = Math.min(100, Math.max(1, n(box?.wPct, DEFAULT_SIGNATURE_BOX.wPct)));
+  const hPct = Math.min(100, Math.max(1, n(box?.hPct, DEFAULT_SIGNATURE_BOX.hPct)));
+  const xPct = Math.min(100 - wPct, Math.max(0, n(box?.xPct, DEFAULT_SIGNATURE_BOX.xPct)));
+  const yPct = Math.min(100 - hPct, Math.max(0, n(box?.yPct, DEFAULT_SIGNATURE_BOX.yPct)));
+  return { xPct, yPct, wPct, hPct };
+}
+
+export function parseSignatureBoxes(raw: string | null | undefined): SignatureBoxes {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, Partial<SignatureBox>>;
+    const out: SignatureBoxes = {};
+    for (const tag of ['solicitante', 'autorizador', 'almoxarife', 'entregue_por', 'retirador'] as SignatureTag[]) {
+      if (parsed && parsed[tag]) out[tag] = normalizeSignatureBox(parsed[tag]);
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 function signatureForTag(canonical: string, ctx: LabelBuildContext): Uint8Array | null {
@@ -322,6 +390,12 @@ function signatureForTag(canonical: string, ctx: LabelBuildContext): Uint8Array 
 function requesterTextValue(ctx: LabelBuildContext): string {
   if (ctx.requesterMode === 'signature') return '';
   return (ctx.requesterText || ctx.requesterName || '').trim();
+}
+
+function requesterLegibleName(ctx: LabelBuildContext): string {
+  const mode = ctx.requesterMode || '';
+  if (mode === 'site' || mode === 'cost_center') return '';
+  return (ctx.requesterName || ctx.requesterText || '').trim();
 }
 
 function originNames(ctx: LabelBuildContext): string {
@@ -350,9 +424,14 @@ function valueForTag(canonical: string, item: LabelItem | null, index: number, c
       return (ctx.destinationWarehouse ?? '').trim();
     case 'solicitante':
       return requesterTextValue(ctx);
+    case 'solicitante_nome':
+      return requesterLegibleName(ctx);
     case 'autorizador':
       return (ctx.authorizerName ?? '').trim();
+    case 'autorizador_nome':
+      return (ctx.authorizerName ?? '').trim();
     case 'almoxarife':
+    case 'almoxarife_nome':
     case 'entregue_por':
       return (ctx.clerkName ?? '').trim();
     case 'retirador':
@@ -527,6 +606,7 @@ function fitSignatureBox(
   r1: number,
   r2: number,
   metrics: SheetMetrics,
+  box?: SignatureBox,
 ): OneCellBox | null {
   const dims = pngSize(png);
   if (!dims) return null;
@@ -535,11 +615,18 @@ function fitSignatureBox(
   let areaH = 0;
   for (let r = r1; r <= r2; r++) areaH += rowEmu(metrics, r);
   if (areaW <= 0 || areaH <= 0) return null;
-  const scale = Math.min((areaW * 0.9) / dims.w, (areaH * 0.9) / dims.h);
+  const b = normalizeSignatureBox(box);
+  const regionX = (areaW * b.xPct) / 100;
+  const regionY = (areaH * b.yPct) / 100;
+  const regionW = (areaW * b.wPct) / 100;
+  const regionH = (areaH * b.hPct) / 100;
+  const scale = Math.min(regionW / dims.w, regionH / dims.h);
   const cx = Math.max(1, Math.round(dims.w * scale));
   const cy = Math.max(1, Math.round(dims.h * scale));
-  let left = Math.floor((areaW - cx) / 2);
-  let top = Math.floor((areaH - cy) / 2);
+  let left = Math.floor(regionX + (regionW - cx) / 2);
+  let top = Math.floor(regionY + (regionH - cy) / 2);
+  left = Math.max(0, Math.min(areaW - 1, left));
+  top = Math.max(0, Math.min(areaH - 1, top));
   let fromCol = c1;
   while (fromCol < c2 && left >= colEmu(metrics, fromCol)) {
     left -= colEmu(metrics, fromCol);
@@ -847,7 +934,7 @@ export function fillTemplate(template: Uint8Array, ctx: LabelBuildContext): Uint
             toColOff: -colOff,
             toRowOff: -rowOff,
           };
-          const oneCell = fitSignatureBox(png, c1, c2, r1, r2, metrics) ?? undefined;
+          const oneCell = fitSignatureBox(png, c1, c2, r1, r2, metrics, ctx.signatureBoxes?.[sigTag.canonical as SignatureTag]) ?? undefined;
           placements.push({ anchor, oneCell, png, name: `Assinatura ${sigTag.canonical}` });
           const remaining = text.replace(TAG_RE, '').replace(/^[\r\n]+|[\r\n]+$/g, '');
           replacements.push({
@@ -952,13 +1039,13 @@ export function sampleContext(dateIso = toIsoDate(new Date())): LabelBuildContex
     clerkName: 'Carlos Lima',
     items: [
       {
-        code: '000042',
-        description: 'Parafuso sextavado de teste',
-        quantity: 2,
+        code: '76170400010',
+        description: 'CAMISA AZUL GOLA POLO MASC. TAM. 42',
+        quantity: 234,
         unit: 'UN',
-        costCenter: 'CC-001',
-        application: 'Estrutura',
-        unitPrice: 10.5,
+        costCenter: '29.10.38',
+        application: 'REPOSIÇÃO',
+        unitPrice: 89.9,
         warehouseName: 'ALMOX CENTRAL',
       },
     ],

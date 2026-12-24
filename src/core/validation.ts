@@ -22,14 +22,27 @@ export function nameFields(type: OperationType): NameField[] {
   ];
 }
 
+export function normalizedRequesterMode(
+  op: Pick<Operation, 'type' | 'requesterMode' | 'requesterSignature' | 'signatures'>,
+): 'signature' | 'site' {
+  if (op.type === 'manifest') return 'signature';
+  const raw = op.requesterMode || '';
+  if (raw === 'site' || raw === 'cost_center') return 'site';
+  return 'signature';
+}
+
+export function hasRequesterSignature(
+  op: Pick<Operation, 'requesterSignature' | 'signatures'>,
+): boolean {
+  return !!(op.requesterSignature || op.signatures?.requester);
+}
+
 export function requesterDisplay(
   op: Pick<Operation, 'type' | 'requesterMode' | 'requesterText' | 'requesterName' | 'requesterSignature' | 'signatures'>,
 ): string {
   if (op.type === 'manifest') return (op.requesterName ?? '').trim();
-  const mode = op.requesterMode;
-  if (mode === 'signature') return '';
-  if (mode === 'site' || mode === 'cost_center' || mode === 'text') return (op.requesterText || op.requesterName || '').trim();
-  return (op.requesterText || op.requesterName || '').trim();
+  if (normalizedRequesterMode(op) === 'site') return (op.requesterText || op.requesterName || '').trim();
+  return (op.requesterName || op.requesterText || '').trim();
 }
 
 export function displayName(
@@ -40,7 +53,7 @@ export function displayName(
 ): string {
   const req = requesterDisplay(op);
   if (req) return req;
-  if (op.type !== 'manifest' && op.requesterSignature) return 'Solicitante (assinatura)';
+  if (op.type !== 'manifest' && (op.requesterSignature || op.signatures?.requester)) return 'Solicitante (assinatura)';
   for (const f of nameFields(op.type)) {
     if (f.nameKey === 'requesterName') continue;
     const v = (op[f.nameKey] ?? '').trim();
@@ -49,19 +62,9 @@ export function displayName(
   return '';
 }
 
-export function operationWarnings(op: Operation): string[] {
-  if (op.type === 'manifest') return [];
-  const warnings: string[] = [];
-  const req = requesterDisplay(op);
-  const reqSig = op.requesterMode === 'signature' || (!op.requesterMode && !!(op.requesterSignature || op.signatures?.requester));
-  if (reqSig) {
-    if (!(op.requesterSignature || op.signatures?.requester)) warnings.push('Solicitante sem assinatura.');
-  } else if (!req) {
-    warnings.push('Solicitante não informado.');
-  }
-  if (!op.signatures?.authorizer) warnings.push('Autorizada por sem assinatura.');
-  if (!op.signatures?.clerk) warnings.push('Almoxarife sem assinatura.');
-  return warnings;
+export function operationWarnings(_op: Operation): string[] {
+  // C2: os campos obrigatórios são validados em validateForFinalize; os opcionais vazios não bloqueiam.
+  return [];
 }
 
 export function validateForFinalize(op: Operation, stock?: StockEntry[]): string[] {
@@ -71,6 +74,17 @@ export function validateForFinalize(op: Operation, stock?: StockEntry[]): string
   if (op.type === 'manifest') {
     for (const f of nameFields(op.type)) {
       if (!(op[f.nameKey] ?? '').trim()) errors.push(`Preencha o nome: ${f.label}.`);
+    }
+  } else {
+    const mode = normalizedRequesterMode(op);
+    if (mode === 'site') {
+      if (!(op.requesterText || op.requesterName || '').trim()) errors.push('Solicitante: falta a obra.');
+    } else {
+      if (!(op.requesterName || op.requesterText || '').trim()) errors.push('Solicitante: falta o nome.');
+      if (!hasRequesterSignature(op)) errors.push('Solicitante: falta a assinatura.');
+    }
+    if (!(op.clerkName ?? '').trim() && !op.signatures?.clerk) {
+      errors.push('Almoxarife: falta o nome ou a assinatura.');
     }
   }
   if (op.type === 'withdrawal') {

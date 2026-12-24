@@ -198,8 +198,9 @@ export function TemplatesScreen({ navigation }: Props) {
         filePath: customPath,
         tagsJson: JSON.stringify(draft.labels),
         headerValuesJson: headerJson,
+        signatureBoxesJson: '',
       });
-      await repo.upsertTemplate(draft.kind, customPath, JSON.stringify({ custom: true, customTemplateId: created.id }), headerJson);
+      await repo.upsertTemplate(draft.kind, customPath, JSON.stringify({ custom: true, customTemplateId: created.id }), headerJson, '');
       setImportDraft(null);
       await load();
       notify('Modelo com etiquetas salvo e ativado.', 'success');
@@ -216,7 +217,7 @@ export function TemplatesScreen({ navigation }: Props) {
     setBusy(`use-${t.id}`);
     try {
       if (!(await fs.exists(t.filePath))) throw new Error('O arquivo deste modelo não foi encontrado no aparelho.');
-      await repo.upsertTemplate(t.kind, t.filePath, JSON.stringify({ custom: true, customTemplateId: t.id }), t.headerValuesJson || '{}');
+      await repo.upsertTemplate(t.kind, t.filePath, JSON.stringify({ custom: true, customTemplateId: t.id }), t.headerValuesJson || '{}', t.signatureBoxesJson || '');
       await load();
       notify(`Modelo "${t.name}" ativado.`, 'success');
     } catch (err) {
@@ -334,8 +335,8 @@ export function TemplatesScreen({ navigation }: Props) {
               </Text>
             </Card>
             <BigButton
-              label="Lista de etiquetas"
-              sublabel="Veja e copie todas as etiquetas aceitas"
+              label="Etiquetas disponíveis"
+              sublabel="Veja, copie e teste exemplos das etiquetas aceitas"
               icon="list"
               rightIcon={null}
               variant="primary"
@@ -399,6 +400,17 @@ export function TemplatesScreen({ navigation }: Props) {
                       setHeaderDialog({ kind, customId: null, name: info.title, headers: { ...headers }, error: null })
                     }
                     style={styles.btn}
+                  />
+                  <BigButton
+                    label="Ajustar posição das assinaturas"
+                    sublabel="Defina onde cada assinatura aparece no campo"
+                    variant="secondary"
+                    icon="signature"
+                    rightIcon={null}
+                    disabled={busy !== null || !ok}
+                    onPress={() => navigation.navigate('SignatureLayout', { kind })}
+                    style={styles.btn}
+                    testID={`signature-layout-${kind}`}
                   />
                   <BigButton
                     label="Importar modelo com etiquetas…"
@@ -468,6 +480,15 @@ export function TemplatesScreen({ navigation }: Props) {
                                 style={styles.customBtn}
                               />
                               <BigButton
+                                label="Posição"
+                                icon="signature"
+                                rightIcon={null}
+                                variant="secondary"
+                                disabled={busy !== null}
+                                onPress={() => navigation.navigate('SignatureLayout', { kind, customId: c.id })}
+                                style={styles.customBtn}
+                              />
+                              <BigButton
                                 label="Excluir"
                                 icon="trash"
                                 rightIcon={null}
@@ -534,6 +555,16 @@ export function TemplatesScreen({ navigation }: Props) {
                 ))}
               </View>
             ) : null}
+            <BigButton
+              label="Etiquetas disponíveis"
+              sublabel="Lista completa com exemplos animados"
+              icon="list"
+              rightIcon={null}
+              variant="secondary"
+              disabled={busy !== null}
+              onPress={() => navigation.navigate('LabelsList')}
+              style={styles.btn}
+            />
             <BigButton
               label="Testar com dados de exemplo"
               sublabel="Gera um arquivo de teste para abrir"

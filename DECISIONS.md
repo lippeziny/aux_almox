@@ -98,3 +98,38 @@ Registro das decisões tomadas durante a construção, incluindo as opções pad
 ### Testes e validação
 - Novos testes em `tests/fase12.test.ts`: migração v3 com dados legados e compatibilidade, CRUD de obras/centros/depósitos/exportação xlsx, motor de etiquetas (aliases, avisos, rolagem de linhas, números, assinaturas, fontes, página, ausência de etiquetas remanescentes), finalização com etiquetas + snapshot + aplicação de estoque por linha + log de erro técnico e modelos embutidos.
 - Suíte completa Node (`node --import tsx --test tests/*.test.ts`) com 31 testes passando e `npx tsc --noEmit` sem erros; verificações de build/bundle Android conforme ambiente disponível.
+
+## Fase 1.3 – Assinaturas, nomes e tela de etiquetas (Adendo 3)
+
+### C1 – Assinatura na tela
+- A tela de assinatura passou a ser um modal de tela cheia sem rolagem (`gestureEnabled: false`), com bloqueio de rolagem/gestos enquanto o dedo ou caneta está sobre o canvas.
+- O traço termina na borda quando sai da área e recomeça ao entrar novamente; nada é desenhado fora da área e a tela não rola.
+- Botões grandes: `Concluir`, `Limpar`, `Desfazer último traço` e `Cancelar`; cada traço é mantido separado para permitir desfazer.
+- No desenho, o PanResponder captura o toque no início e recusa liberação para a rolagem (`onPanResponderTerminationRequest: false`); no WebView, o canvas usa `touch-action: none` e `overscroll-behavior: none`.
+
+### C2 – Nomes e regras de finalização
+- Modos do solicitante: **Pessoa** (`requesterMode = 'signature'`) exige nome legível **e** assinatura; **Obra** (`requesterMode = 'site'`) exige a obra escolhida/cadastrada. O antigo `text`/`cost_center` é normalizado para `signature`/`site`.
+- **Autorizada por** é opcional: aceita nome e/ou assinatura, inclusive vazia.
+- **Almoxarife** exige ao menos um: nome digitado ou assinatura.
+- Erros exatos: `Solicitante: falta o nome.`, `Solicitante: falta a assinatura.`, `Solicitante: falta a obra.`, `Almoxarife: falta o nome ou a assinatura.`
+- A assinatura do solicitante não apaga mais o nome digitado (`saveOperationSignature` preserva `requesterName`).
+- Novo campo `Seu nome (almoxarife)` em Configurações (`setting user_name`) pré-preenche o nome do almoxarife nas operações; o valor é editável por operação.
+- A tela de fechamento mostra primeiro o campo de nome e logo abaixo o botão grande `Assinar` para solicitante (Pessoa), autorizada por e almoxarife. No modo Obra, o solicitante escolhe uma obra cadastrada ou cadastra uma nova.
+- `operationWarnings` deixou de gerar avisos de campos opcionais; as regras obrigatórias ficam em `validateForFinalize`.
+
+### C3 – Etiquetas de nome e posição das assinaturas
+- Novas etiquetas: `{solicitante_nome}`, `{autorizador_nome}` e `{almoxarife_nome}`. Elas substituem apenas a etiqueta, preservando o rótulo `Nome legível:`; no modo Obra, `{solicitante_nome}` fica vazio. `{solicitante}`, `{autorizador}` e `{almoxarife}` continuam recebendo a imagem da assinatura (e `{solicitante}` recebe o texto da obra no modo Obra).
+- Migração v4 (`phase-1-3-signatures-layout`) adiciona `signature_boxes_json` em `doc_template` e `custom_template`.
+- A posição de cada assinatura é guardada por etiqueta (`solicitante`, `autorizador`, `almoxarife`, `entregue_por`, `retirador`) como caixa percentual `{xPct, yPct, wPct, hPct}` dentro da célula/área mesclada da etiqueta, com padrão centralizado em 90% (`5,5,90,90`). A imagem é ajustada sem distorcer dentro dessa caixa.
+- Nova tela `SignatureLayout` (Configurações → Modelos → `Ajustar posição das assinaturas` e por modelo personalizado em `Posição`) lista cada etiqueta encontrada, mostra a prévia na proporção real da célula, permite arrastar a caixa ou ajustar X/Y/Largura/Altura, restaurar o padrão e salvar no modelo ativo ou personalizado. A posição salva vale para todas as ocorrências da mesma etiqueta.
+- Os modelos embutidos e exemplos de requisição foram atualizados para usar `{solicitante_nome}`, `{autorizador_nome}` e `{almoxarife_nome}` na linha `Nome legível`, mantendo as células de assinatura com `{tag}` e sublinhados.
+- O runtime restaura os modelos embutidos na fase `templates_phase = 1.3`.
+
+### C4 – Tela de etiquetas disponíveis
+- `LabelsListScreen` foi reescrita: grupos `Cabeçalho do formulário`, `Operação`, `Itens`, `Assinaturas e nomes` e `Totais`; cada etiqueta mostra descrição, exemplo e botão `Copiar`.
+- Inclui mini-planilha de exemplo com uma linha completa de itens e a linha de assinaturas/nomes. `Ver exemplo` executa a sequência destacar etiqueta → indicador de reconhecimento → substituir pelos valores de exemplo; `Repetir` refaz. Com redução de movimento ativa, mostra apenas o antes e o depois, sem animação.
+- A tela é acessível por Configurações → Modelos → `Etiquetas disponíveis` e também dentro do diálogo de importação/análise de modelo.
+
+### Testes e validação
+- Novos testes em `tests/fase13.test.ts`: schema v4 e persistência de `signature_boxes_json` em modelo ativo/personalizado, regras C2 (pessoa/obra/almoxarife/autorizada opcional), preservação do nome ao assinar, etiquetas de nome em modo Pessoa/Obra e caixa de assinatura personalizada alterando a âncora/extensão da imagem no XLSX.
+- Suíte completa Node (`node --import tsx --test tests/*.test.ts`) com 36 testes passando e `npx tsc --noEmit` sem erros. O APK de teste (U5) não pôde ser gerado neste ambiente por ausência do projeto Android nativo, `adb` e SDK Android.

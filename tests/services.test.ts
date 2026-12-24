@@ -252,7 +252,7 @@ test('T3 validações: saldo insuficiente, campos obrigatórios, estoque alterad
   const env = await setup();
   const { repo, fs: files } = env;
   const parafuso = await entry(env, '000042', 'ALMOX CENTRAL');
-  const nomeado = { originWarehouse: 'ALMOX CENTRAL', requesterName: 'Ana', authorizerName: 'Bruno', clerkName: 'Carla' };
+  const nomeado: Partial<Operation> = { originWarehouse: 'ALMOX CENTRAL', requesterMode: 'site', requesterText: 'Obra Teste', requesterName: 'Ana', authorizerName: 'Bruno', clerkName: 'Carla' };
 
   const grande = await makeDraft(env, 'withdrawal', nomeado, [stockItem(parafuso, 20)]);
   await assert.rejects(
@@ -263,11 +263,7 @@ test('T3 validações: saldo insuficiente, campos obrigatórios, estoque alterad
   await assert.rejects(() => confirmSentPrinted(repo, files, grande.id), /finalizada/);
 
   const semNomes = await makeDraft(env, 'withdrawal', { originWarehouse: '', originScope: 'specific' }, [stockItem(parafuso, 1)]);
-  assert.deepEqual(operationWarnings(semNomes), [
-    'Solicitante não informado.',
-    'Autorizada por sem assinatura.',
-    'Almoxarife sem assinatura.',
-  ]);
+  assert.deepEqual(operationWarnings(semNomes), []);
   await assert.rejects(
     () => finalizeOperation(repo, files, semNomes.id),
     isValidation((e) => {
@@ -275,9 +271,9 @@ test('T3 validações: saldo insuficiente, campos obrigatórios, estoque alterad
       return (
         !msg.includes('Adicione ao menos um item') &&
         msg.includes('Escolha o depósito de origem') &&
-        !msg.includes('Solicitante') &&
-        !msg.includes('Autorizada por') &&
-        !msg.includes('Almoxarife')
+        msg.includes('Solicitante: falta o nome.') &&
+        msg.includes('Solicitante: falta a assinatura.') &&
+        msg.includes('Almoxarife: falta o nome ou a assinatura.')
       );
     }),
   );
@@ -312,7 +308,7 @@ test('T3 validações: saldo insuficiente, campos obrigatórios, estoque alterad
   const fs2 = createMemoryFileStore({ [TEMPLATE_FILES.requisition]: REQUISICAO });
   const id2 = await repo2.createOperation('withdrawal', '2026-12-20');
   const op2 = (await repo2.getOperation(id2))!;
-  Object.assign(op2, { originWarehouse: 'X', requesterName: 'A', authorizerName: 'B', clerkName: 'C' });
+  Object.assign(op2, { originWarehouse: 'X', requesterMode: 'site', requesterText: 'X', requesterName: 'A', authorizerName: 'B', clerkName: 'C' });
   await repo2.replaceStock([{ code: '1', description: 'D', quantity: 5, unit: 'UN', warehouseName: 'X' }], { fileName: 'e.xlsx', mappingJson: '{}' });
   const e = (await repo2.getStockEntries(['1']))[0];
   op2.items = [stockItem(e, 1)];
@@ -334,6 +330,8 @@ test('T3/T7/T9 transferência interna: cria item no destino, soma no existente, 
       operationDate: '2026-12-21',
       originWarehouse: 'ALMOX CENTRAL',
       destinationWarehouse: 'OFICINA',
+      requesterMode: 'site',
+      requesterText: 'Obra Teste',
       requesterName: 'Ana',
       authorizerName: 'Bruno',
       clerkName: 'Carla',
@@ -383,7 +381,7 @@ test('T3/T7/T9 transferência interna: cria item no destino, soma no existente, 
   const fora = await makeDraft(
     env,
     'transfer',
-    { destinationWarehouse: 'FORA DA EMPRESA', originWarehouse: 'ALMOX CENTRAL', requesterName: 'A', authorizerName: 'B', clerkName: 'C' },
+    { destinationWarehouse: 'FORA DA EMPRESA', originWarehouse: 'ALMOX CENTRAL', requesterMode: 'site', requesterText: 'Obra Teste', requesterName: 'A', authorizerName: 'B', clerkName: 'C' },
     [stockItem(parafuso, 10)],
   );
   await finalizeOperation(repo, files, fora.id);
@@ -398,7 +396,7 @@ test('T3/T7/T9 transferência e baixa: cancelar sem reverter e reversão com sal
   const env = await setup();
   const { repo, fs: files } = env;
   const parafuso = await entry(env, '000042', 'ALMOX CENTRAL');
-  const names = { originWarehouse: 'ALMOX CENTRAL', requesterName: 'A', authorizerName: 'B', clerkName: 'C' };
+  const names: Partial<Operation> = { originWarehouse: 'ALMOX CENTRAL', requesterMode: 'site', requesterText: 'Obra Teste', requesterName: 'A', authorizerName: 'B', clerkName: 'C' };
 
   const op1 = await makeDraft(env, 'withdrawal', names, [stockItem(parafuso, 4)]);
   await finalizeOperation(repo, files, op1.id);
@@ -637,7 +635,7 @@ test('Fase 1.1: depósitos sob responsabilidade, centros de custo e excluir rasc
   assert.equal(await repo.getOperation(draft.id), null);
   assert.equal(await repo.deleteDraftOperation(draft.id), false);
 
-  const draft2 = await makeDraft(env, 'withdrawal', { originWarehouse: 'ALMOX CENTRAL' }, [stockItem(parafuso, 1)]);
+  const draft2 = await makeDraft(env, 'withdrawal', { originWarehouse: 'ALMOX CENTRAL', requesterMode: 'site', requesterText: 'Obra Norte', requesterName: 'Obra Norte', clerkName: 'Carla' }, [stockItem(parafuso, 1)]);
   await finalizeOperation(repo, files, draft2.id);
   await assert.rejects(() => repo.deleteDraftOperation(draft2.id), /rascunho/);
 });
@@ -649,7 +647,7 @@ test('Fase 1.1: transferência parcial, destino opcional, avisos e modos do soli
   const parcial = await makeDraft(
     env,
     'transfer',
-    { originWarehouse: 'ALMOX CENTRAL', destinationWarehouse: 'OFICINA', requesterMode: 'cost_center', requesterText: 'Obra Norte' },
+    { originWarehouse: 'ALMOX CENTRAL', destinationWarehouse: 'OFICINA', requesterMode: 'cost_center', requesterText: 'Obra Norte', clerkName: 'Carla' },
     [stockItem(arruela, 4, { costCenter: 'Obra Norte' })],
   );
   const fin = await finalizeOperation(repo, files, parcial.id, new Date(2026, 11, 21, 9, 5, 0));
@@ -667,7 +665,7 @@ test('Fase 1.1: transferência parcial, destino opcional, avisos e modos do soli
   const fora = await makeDraft(
     env,
     'transfer',
-    { originWarehouse: 'ALMOX CENTRAL', requesterMode: 'text', requesterText: 'Ana' },
+    { originWarehouse: 'ALMOX CENTRAL', requesterMode: 'site', requesterText: 'Ana', requesterName: 'Ana', clerkName: 'Carla' },
     [stockItem(arruela, 5, { costCenter: 'Obra X' })],
   );
   const val = await makeDraft(
@@ -681,10 +679,7 @@ test('Fase 1.1: transferência parcial, destino opcional, avisos e modos do soli
     () => finalizeOperation(repo, files, val.id),
     isValidation((e) => e.errors.some((m) => m.includes('centro de custo/obra ou o depósito destino'))),
   );
-  assert.deepEqual(operationWarnings(fora), [
-    'Autorizada por sem assinatura.',
-    'Almoxarife sem assinatura.',
-  ]);
+  assert.deepEqual(operationWarnings(fora), []);
   await finalizeOperation(repo, files, fora.id);
   const sentFora = await confirmSentPrinted(repo, files, fora.id);
   assert.equal((await entry(env, '000043', 'ALMOX CENTRAL')).quantity, 20);
@@ -710,7 +705,7 @@ test('Fase 1.1: exporta estoque atualizado com linhas novas e preserva não gere
   const op = await makeDraft(
     env,
     'transfer',
-    { originWarehouse: 'ALMOX CENTRAL', destinationWarehouse: 'OFICINA', requesterMode: 'text', requesterText: 'Ana' },
+    { originWarehouse: 'ALMOX CENTRAL', destinationWarehouse: 'OFICINA', requesterMode: 'site', requesterText: 'Ana', requesterName: 'Ana', clerkName: 'Carla' },
     [stockItem(arruela, 4)],
   );
   await finalizeOperation(repo, files, op.id);

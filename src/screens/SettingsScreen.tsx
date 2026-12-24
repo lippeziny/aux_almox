@@ -4,7 +4,7 @@ import * as Sharing from 'expo-sharing';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useRuntime } from '../services/RuntimeContext';
 import type { RootStackParamList } from '../navigation';
-import { BigButton, Card, Dialog, Header, LoadingView, Screen, SectionLabel } from '../ui/components';
+import { BigButton, Card, Dialog, Field, Header, LoadingView, Screen, SectionLabel } from '../ui/components';
 import { colors, mono, space } from '../theme';
 import { formatDateTimeBr } from '../core/format';
 import { useReloadOnFocus } from '../ui/hooks';
@@ -22,22 +22,34 @@ export function SettingsScreen({ navigation }: Props) {
   const [notice, setNotice] = useState<{ title: string; message: string } | null>(null);
   const [sapLog, setSapLog] = useState<ImportLog | null>(null);
   const [showOptional, setShowOptional] = useState(false);
+  const [userName, setUserName] = useState('');
   const [loaded, setLoaded] = useState(false);
 
   const load = useCallback(async () => {
-    const [stock, sap, pref, whs] = await Promise.all([
+    const [stock, sap, pref, whs, savedUserName] = await Promise.all([
       repo.lastImport('stock'),
       repo.lastImport('sap'),
       repo.getSetting('mostrar_status_opcionais'),
       repo.listWarehouses(false),
+      repo.getSetting('user_name'),
     ]);
     setStockLog(stock);
     setSapLog(sap);
     setShowOptional(pref === '1');
+    setUserName(savedUserName ?? '');
     setWarehouses(whs);
     setLoaded(true);
   }, [repo]);
   useReloadOnFocus(load);
+
+  const persistUserName = async () => {
+    try {
+      await repo.setSetting('user_name', userName.trim());
+      setUserName((v) => v.trim());
+    } catch {
+      // será salvo novamente ao digitar
+    }
+  };
 
   const toggleOptional = async (value: boolean) => {
     setShowOptional(value);
@@ -241,6 +253,19 @@ O arquivo fica guardado na pasta de backup do app (backups/estoque).`,
           </Card>
 
           <SectionLabel>Preferências</SectionLabel>
+          <Card style={styles.card}>
+            <Field
+              label="Seu nome (almoxarife)"
+              value={userName}
+              onChangeText={setUserName}
+              onBlur={() => void persistUserName()}
+              placeholder="Nome legível"
+              hint="Usado para preencher o almoxarife nas operações. Pode ajustar em cada operação."
+              autoCapitalize="words"
+              returnKeyType="done"
+              testID="settings-user-name"
+            />
+          </Card>
           <Card style={styles.prefCard}>
             <View style={styles.prefText}>
               <Text style={styles.cardTitle}>Mostrar status opcionais</Text>

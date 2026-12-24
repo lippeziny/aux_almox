@@ -1,4 +1,4 @@
-import type { ImportKind, SignatureKey } from './core/types';
+import type { ImportKind, SignatureKey, TemplateKind } from './core/types';
 
 export type ImportMode = ImportKind | 'both';
 
@@ -13,6 +13,7 @@ export type RootStackParamList = {
   Operation: { opId: number };
   Closing: { opId: number };
   Signature: { opId: number; sigKey: SignatureKey; title: string; subtitle?: string };
+  SignatureLayout: { kind: TemplateKind; customId?: number };
   Result: { opId: number };
   History: undefined;
   OperationDetail: { opId: number };
