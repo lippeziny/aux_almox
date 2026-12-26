@@ -77,20 +77,74 @@ jobs:
         id: signing
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           mkdir -p android/app
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > android/app/debug.keystore
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/app/release.keystore
+            keytool -list -keystore android/app/release.keystore -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
+            {
+              echo "ALMOX_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/release.keystore"
+              echo "ALMOX_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "ALMOX_KEY_ALIAS=$KEY_ALIAS"
+              echo "ALMOX_KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
             echo "mode=release" >> "$GITHUB_OUTPUT"
           else
-            echo "Keystore secret not set: generating a temporary debug keystore."
+            if [ "$EVENT_NAME" != "pull_request" ]; then
+              echo "::error::Secrets de assinatura ausentes; builds publicados exigem chave fixa." >&2
+              exit 1
+            fi
+            echo "Secrets ausentes em PR: gerando keystore temporária apenas para compilar."
             keytool -genkeypair -v -keystore android/app/debug.keystore \
               -storepass android -alias androiddebugkey -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+            {
+              echo "ALMOX_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/debug.keystore"
+              echo "ALMOX_KEYSTORE_PASSWORD=android"
+              echo "ALMOX_KEY_ALIAS=androiddebugkey"
+              echo "ALMOX_KEY_PASSWORD=android"
+            } >> "$GITHUB_ENV"
             echo "mode=debug" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Configurar assinatura do Gradle
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const fs = require('fs');
+          const file = 'android/app/build.gradle';
+          let text = fs.readFileSync(file, 'utf8');
+          if (!/signingConfigs\s*\{/.test(text)) {
+            throw new Error('signingConfigs não encontrado em android/app/build.gradle');
+          }
+          if (!/signingConfigs\.release/.test(text)) {
+            text = text.replace(/signingConfigs\s*\{/, `signingConfigs {
+        release {
+            storeFile file(System.getenv("ALMOX_KEYSTORE_PATH"))
+            storePassword System.getenv("ALMOX_KEYSTORE_PASSWORD")
+            keyAlias System.getenv("ALMOX_KEY_ALIAS")
+            keyPassword System.getenv("ALMOX_KEY_PASSWORD")
+        }`);
+          }
+          const buildTypesAt = text.indexOf('buildTypes');
+          if (buildTypesAt < 0) throw new Error('buildTypes não encontrado em android/app/build.gradle');
+          const before = text.slice(0, buildTypesAt);
+          let after = text.slice(buildTypesAt);
+          if (!/signingConfig\s+signingConfigs\.release/.test(after)) {
+            if (!/signingConfig\s+signingConfigs\.debug/.test(after)) {
+              throw new Error('signingConfigs.debug não encontrado em buildTypes');
+            }
+            after = after.replace(/signingConfig\s+signingConfigs\.debug/g, 'signingConfig signingConfigs.release');
+          }
+          fs.writeFileSync(file, before + after);
+          NODE
+          grep -n "signingConfig" android/app/build.gradle
 
       - name: Compilar APK release
         working-directory: android
