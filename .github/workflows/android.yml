@@ -124,13 +124,16 @@ jobs:
             throw new Error('signingConfigs não encontrado em android/app/build.gradle');
           }
           if (!/signingConfigs\.release/.test(text)) {
-            text = text.replace(/signingConfigs\s*\{/, `signingConfigs {
-        release {
-            storeFile file(System.getenv("ALMOX_KEYSTORE_PATH"))
-            storePassword System.getenv("ALMOX_KEYSTORE_PASSWORD")
-            keyAlias System.getenv("ALMOX_KEY_ALIAS")
-            keyPassword System.getenv("ALMOX_KEY_PASSWORD")
-        }`);
+            const releaseBlock = [
+              'signingConfigs {',
+              '        release {',
+              '            storeFile file(System.getenv("ALMOX_KEYSTORE_PATH"))',
+              '            storePassword System.getenv("ALMOX_KEYSTORE_PASSWORD")',
+              '            keyAlias System.getenv("ALMOX_KEY_ALIAS")',
+              '            keyPassword System.getenv("ALMOX_KEY_PASSWORD")',
+              '        }',
+            ].join('\n');
+            text = text.replace(/signingConfigs\s*\{/, releaseBlock);
           }
           const buildTypesAt = text.indexOf('buildTypes');
           if (buildTypesAt < 0) throw new Error('buildTypes não encontrado em android/app/build.gradle');
