@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { PanResponder, Platform, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { PanResponder, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
@@ -11,11 +11,57 @@ import type { RootStackParamList } from '../navigation';
 import { saveDefaultClerkSignature, saveOperationSignature } from '../services/operations';
 import { base64ToBytes } from '../services/fileStore';
 import { BigButton, Dialog, Header } from '../ui/components';
+import { Icon } from '../ui/icons';
 import { colors, radius, space } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Signature'>;
 
 const fmt = (n: number) => (Math.round(n * 10) / 10).toString();
+
+function LandButton({
+  label,
+  icon,
+  variant = 'secondary',
+  disabled = false,
+  onPress,
+  style,
+  testID,
+}: {
+  label: string;
+  icon?: 'check' | 'undo';
+  variant?: 'primary' | 'secondary' | 'ghost';
+  disabled?: boolean;
+  onPress?: () => void;
+  style?: any;
+  testID?: string;
+}) {
+  const bg =
+    variant === 'primary' ? colors.primary : variant === 'secondary' ? colors.surface : 'transparent';
+  const fg = variant === 'primary' ? colors.onPrimary : variant === 'ghost' ? colors.primary : colors.ink;
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      testID={testID}
+      style={({ pressed }) => [
+        styles.landBtn,
+        { backgroundColor: bg },
+        variant !== 'ghost' && styles.landBtnBorder,
+        disabled && styles.landBtnDisabled,
+        pressed && !disabled && styles.landBtnPressed,
+        style,
+      ]}
+    >
+      {icon ? <Icon name={icon} size={18} color={fg} /> : null}
+      <Text style={[styles.landBtnText, { color: fg }]} numberOfLines={1}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
 
 export function SignatureScreen({ navigation, route }: Props) {
   const { opId, sigKey, title, subtitle } = route.params;
@@ -202,85 +248,158 @@ export function SignatureScreen({ navigation, route }: Props) {
     }
   };
 
+  const pad = (
+    <View
+      ref={padRef}
+      style={[
+        styles.pad,
+        landscape && styles.padLandscape,
+        Platform.OS === 'web' ? ({ touchAction: 'none', overscrollBehavior: 'none' } as any) : null,
+      ]}
+      onLayout={(e) => {
+        const next = { width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height };
+        sizeRef.current = next;
+        setSize(next);
+        requestAnimationFrame(measurePad);
+      }}
+      {...panResponder.panHandlers}
+      collapsable={false}
+      accessible
+      accessibilityLabel="Área de assinatura. Desenhe sua assinatura com o dedo."
+    >
+      <View pointerEvents="none" style={styles.guide} />
+      {size.width > 0 && size.height > 0 ? (
+        <Svg
+          ref={svgRef}
+          width={size.width}
+          height={size.height}
+          viewBox={`0 0 ${size.width} ${size.height}`}
+          pointerEvents="none"
+          style={StyleSheet.absoluteFill}
+        >
+          {strokes.map((d, i) => (
+            <Path
+              key={`s-${i}`}
+              d={d}
+              stroke={colors.ink}
+              strokeWidth={4}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              fill="none"
+            />
+          ))}
+          {current ? (
+            <Path
+              d={current}
+              stroke={colors.ink}
+              strokeWidth={4}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              fill="none"
+            />
+          ) : null}
+        </Svg>
+      ) : null}
+      {!hasInk ? (
+        <View pointerEvents="none" style={styles.placeholder}>
+          <Text style={styles.placeholderText}>Assine aqui</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+
+  if (landscape) {
+    return (
+      <View style={styles.root}>
+        <SafeAreaView style={styles.safe} edges={['top', 'left', 'right', 'bottom']}>
+          <View style={[styles.landBarTop, { paddingLeft: Math.max(insets.left, space.sm), paddingRight: Math.max(insets.right, space.sm) }]}>
+            <Pressable
+              onPress={cancel}
+              accessibilityRole="button"
+              accessibilityLabel="Voltar"
+              style={({ pressed }) => [styles.landBack, pressed && styles.landBackPressed]}
+              hitSlop={8}
+            >
+              <Icon name="arrow-left" size={22} color={colors.ink} />
+              <Text style={styles.landBackText}>Voltar</Text>
+            </Pressable>
+            <Text style={styles.landTitle} numberOfLines={1} accessibilityRole="header">
+              {title}
+            </Text>
+          </View>
+          <View style={styles.landBody}>{pad}</View>
+          <View style={[styles.landBarBottom, { paddingBottom: Math.max(insets.bottom, space.xs) }]}>
+            <LandButton
+              label="Concluir"
+              icon="check"
+              variant="primary"
+              disabled={!hasInk || saving}
+              onPress={save}
+              style={styles.landActionMain}
+              testID="save-signature"
+            />
+            <LandButton
+              label="Limpar"
+              icon="undo"
+              variant="secondary"
+              disabled={!hasInk || saving}
+              onPress={clear}
+              style={styles.landAction}
+              testID="clear-signature"
+            />
+            <LandButton
+              label="Desfazer"
+              icon="undo"
+              variant="secondary"
+              disabled={strokes.length === 0 || saving}
+              onPress={undoLast}
+              style={styles.landAction}
+              testID="undo-signature"
+            />
+            <LandButton
+              label="Cancelar"
+              variant="ghost"
+              disabled={saving}
+              onPress={cancel}
+              style={styles.landAction}
+              testID="cancel-signature"
+            />
+          </View>
+        </SafeAreaView>
+        <Dialog
+          visible={!!error}
+          title="Não foi possível salvar a assinatura"
+          message={error ?? ''}
+          icon="alert"
+          confirmLabel="Entendi"
+          hideCancel
+          onConfirm={() => setError(null)}
+        />
+      </View>
+    );
+  }
+
   return (
     <View style={styles.root}>
       <SafeAreaView style={styles.safe} edges={['top', 'left', 'right', 'bottom']}>
-        <View style={[styles.headerPad, landscape && styles.headerPadLandscape]}>
+        <View style={styles.headerPad}>
           <Header
             eyebrow="ASSINATURA"
             title={title}
-            subtitle={landscape ? (subtitle || 'Assine na área ao lado em modo paisagem.') : (subtitle || 'Assine com o dedo na área abaixo (modo paisagem)')}
+            subtitle={subtitle || 'Assine com o dedo na área abaixo (modo paisagem)'}
             onBack={cancel}
           />
         </View>
-        <View style={[styles.content, landscape && styles.contentLandscape]}>
+        <View style={styles.content}>
           <View style={styles.body}>
-            <View
-              ref={padRef}
-              style={[
-                styles.pad,
-                landscape && styles.padLandscape,
-                Platform.OS === 'web' ? ({ touchAction: 'none', overscrollBehavior: 'none' } as any) : null,
-              ]}
-              onLayout={(e) => {
-                const next = { width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height };
-                sizeRef.current = next;
-                setSize(next);
-                requestAnimationFrame(measurePad);
-              }}
-              {...panResponder.panHandlers}
-              collapsable={false}
-              accessible
-              accessibilityLabel="Área de assinatura. Desenhe sua assinatura com o dedo."
-            >
-              <View pointerEvents="none" style={styles.guide} />
-              {size.width > 0 && size.height > 0 ? (
-                <Svg
-                  ref={svgRef}
-                  width={size.width}
-                  height={size.height}
-                  viewBox={`0 0 ${size.width} ${size.height}`}
-                  pointerEvents="none"
-                  style={StyleSheet.absoluteFill}
-                >
-                  {strokes.map((d, i) => (
-                    <Path
-                      key={`s-${i}`}
-                      d={d}
-                      stroke={colors.ink}
-                      strokeWidth={4}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      fill="none"
-                    />
-                  ))}
-                  {current ? (
-                    <Path
-                      d={current}
-                      stroke={colors.ink}
-                      strokeWidth={4}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      fill="none"
-                    />
-                  ) : null}
-                </Svg>
-              ) : null}
-              {!hasInk ? (
-                <View pointerEvents="none" style={styles.placeholder}>
-                  <Text style={styles.placeholderText}>Assine aqui</Text>
-                </View>
-              ) : null}
-            </View>
-            {!landscape ? (
-              <Text style={styles.tip}>
-                {isDefault
-                  ? 'A tela fica em modo paisagem para dar mais espaço. A assinatura vira padrão do almoxarife neste dispositivo.'
-                  : 'A tela fica em modo paisagem para dar mais espaço. O traço termina na borda. Toque em Concluir para gravar.'}
-              </Text>
-            ) : null}
+            {pad}
+            <Text style={styles.tip}>
+              {isDefault
+                ? 'A tela fica em modo paisagem para dar mais espaço. A assinatura vira padrão do almoxarife neste dispositivo.'
+                : 'A tela fica em modo paisagem para dar mais espaço. O traço termina na borda. Toque em Concluir para gravar.'}
+            </Text>
           </View>
-          <View style={[styles.footer, landscape && styles.footerLandscape, { paddingBottom: Math.max(insets.bottom, space.md) }]}>
+          <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, space.md) }]}>
             <BigButton
               label="Concluir"
               icon="check"
@@ -342,9 +461,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   safe: { flex: 1 },
   headerPad: { paddingHorizontal: space.xl - 4, paddingTop: space.lg },
-  headerPadLandscape: { paddingTop: space.xs },
   content: { flex: 1 },
-  contentLandscape: { flexDirection: 'row', paddingHorizontal: space.lg, gap: space.md, paddingBottom: space.xs },
   body: { flex: 1, paddingHorizontal: space.xl - 4, paddingBottom: space.sm },
   pad: {
     flex: 1,
@@ -358,7 +475,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  padLandscape: { marginTop: space.xs, minHeight: 0 },
+  padLandscape: { marginTop: 0, minHeight: 0, borderRadius: radius.md, marginHorizontal: space.xs },
   guide: {
     position: 'absolute',
     left: space.xl,
@@ -378,13 +495,45 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bg,
     gap: space.sm,
   },
-  footerLandscape: {
-    width: 260,
-    paddingHorizontal: 0,
-    paddingTop: space.xs,
-    borderTopWidth: 0,
-    justifyContent: 'center',
-  },
   footerRow: { flexDirection: 'row', gap: space.sm },
   footerHalf: { flex: 1 },
+  landBarTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    paddingVertical: space.xs,
+    paddingRight: space.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.line,
+  },
+  landBack: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
+  landBackPressed: { opacity: 0.6 },
+  landBackText: { fontSize: 16, fontWeight: '700', color: colors.ink },
+  landTitle: { flex: 1, fontSize: 18, fontWeight: '800', color: colors.ink, textAlign: 'right' },
+  landBody: { flex: 1, paddingVertical: space.xs },
+  landBarBottom: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    paddingHorizontal: space.xs,
+    paddingTop: space.xs,
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+    backgroundColor: colors.bg,
+  },
+  landActionMain: { flex: 1.5 },
+  landAction: { flex: 1 },
+  landBtn: {
+    minHeight: 46,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: space.sm,
+    borderRadius: radius.sm,
+  },
+  landBtnBorder: { borderWidth: 2, borderColor: colors.ink },
+  landBtnText: { fontSize: 15, fontWeight: '800' },
+  landBtnDisabled: { opacity: 0.4 },
+  landBtnPressed: { opacity: 0.78 },
 });
