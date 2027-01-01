@@ -104,7 +104,7 @@ export function Screen({ children, scroll = true, footer, contentStyle, testID, 
     </View>
   );
   const wrapped = keyboard ? (
-    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={styles.flex} behavior="padding">
       {body}
     </KeyboardAvoidingView>
   ) : (
@@ -489,9 +489,15 @@ export function Dialog({
   hideCancel?: boolean;
   icon?: IconName;
 }) {
+  const insets = useSafeAreaInsets();
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={() => onCancel?.()} statusBarTranslucent>
-      <View style={styles.modalRoot}>
+      <View
+        style={[
+          styles.modalRoot,
+          { paddingTop: Math.max(insets.top, space.lg), paddingBottom: Math.max(insets.bottom, space.lg) },
+        ]}
+      >
         <Pressable
           style={StyleSheet.absoluteFill}
           onPress={() => (onCancel ? onCancel() : undefined)}

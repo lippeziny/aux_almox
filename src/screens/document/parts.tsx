@@ -11,6 +11,7 @@ import {
   type KeyboardTypeOptions,
 } from 'react-native';
 import { BigButton, Chip, DateField, Field } from '../../ui/components';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon } from '../../ui/icons';
 import { colors, mono, radius, space } from '../../theme';
 import { formatMoneyBr, formatNumberBr } from '../../core/format';
@@ -32,6 +33,7 @@ export function SheetModal({
   children: React.ReactNode;
   footer?: React.ReactNode;
 }) {
+  const insets = useSafeAreaInsets();
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <View style={styles.overlay}>
@@ -53,12 +55,19 @@ export function SheetModal({
           </View>
           <ScrollView
             style={styles.sheetBody}
-            contentContainerStyle={styles.sheetBodyContent}
+            contentContainerStyle={[
+              styles.sheetBodyContent,
+              !footer && { paddingBottom: Math.max(space.lg, insets.bottom + space.sm) },
+            ]}
             keyboardShouldPersistTaps="handled"
           >
             {children}
           </ScrollView>
-          {footer ? <View style={styles.sheetFooter}>{footer}</View> : null}
+          {footer ? (
+            <View style={[styles.sheetFooter, { paddingBottom: Math.max(space.xxl, insets.bottom + space.md) }]}>
+              {footer}
+            </View>
+          ) : null}
         </View>
       </View>
     </Modal>

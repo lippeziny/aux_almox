@@ -193,3 +193,8 @@ Registro das decisões tomadas durante a construção, incluindo as opções pad
 - Centro de custo: ao focar a célula já aparece a lista do setup (até 12, rolável); digitar filtra por código ou nome com o melhor match no topo (código exato > prefixo > trecho > nome); Enter/OK escolhe a primeira sugestão; a coluna grava/sempre mostra o código (`resolveCostCenterValue` converte nome exato para o código; texto livre é preservado). "Aplicar a todas as linhas" também resolve nome → código.
 - Enter/OK na barra de edição: com sugestões visíveis, escolhem a primeira; sem sugestões, Enter avança e OK fecha.
 - Pasta do app: `documentos/` na raiz do armazenamento privado, com `documentos/rascunhos/` (snapshot JSON a cada salvamento de rascunho) e `documentos/realizadas/` (cópia do xlsx ao finalizar). Nome padrão `tipo_assunto_id_data.ext` (`baixa|transferencia|romaneio`), assunto = slug do solicitante/obra, senão destino, primeiro item, depósito de origem, senão `documento`. Ao finalizar/excluir/estornar, a cópia de rascunho é limpa; assunto alterado apaga a cópia antiga do mesmo id. Código em `src/core/costCenter.ts`, `src/core/text.ts` (`slugify`) e `src/services/docArchive.ts`; testes em `tests/ajustes.test.ts`.
+
+### Barras de navegação (insets inferiores)
+- `SheetModal` aplica `insets.bottom` no corpo e no rodapé (folhas de seleção, data, nomes, assinatura, verificar, consulta de estoque).
+- `Dialog` respeita `insets.top`/`insets.bottom` no contêiner.
+- `KeyboardAvoidingView` do `Screen` usa `behavior="padding"` também no Android (formulários das Configurações/Importação/Posição de assinatura).
