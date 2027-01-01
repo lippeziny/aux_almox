@@ -419,7 +419,7 @@ const STATUS_LABEL: Record<OperationStatus, string> = {
   draft: 'Rascunho',
   finalized: 'Finalizada',
   sent_printed: 'Enviada/Impressa',
-  cancelled: 'Cancelada',
+  cancelled: 'Estornado',
 };
 
 const STATUS_STYLE: Record<OperationStatus, { bg: string; fg: string; border: string }> = {

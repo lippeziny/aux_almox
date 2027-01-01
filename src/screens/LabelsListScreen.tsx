@@ -41,6 +41,11 @@ const TAG_INFO: Record<string, TagInfo> = {
     description: 'Data da operação (dd/mm/aaaa)',
     example: '23/12/2026',
   },
+  numero_documento: {
+    tag: 'numero_documento',
+    description: 'Número do documento, atribuído ao finalizar (vazio no rascunho)',
+    example: 'BX-2026-000123',
+  },
   deposito_origem: {
     tag: 'deposito_origem',
     description: 'Depósito(s) de origem usados nos itens, separados por " / "',
@@ -86,10 +91,20 @@ const TAG_INFO: Record<string, TagInfo> = {
     description: 'Assinatura de quem entrega no romaneio',
     example: 'Assinatura',
   },
+  entregue_por_nome: {
+    tag: 'entregue_por_nome',
+    description: 'Nome legível de quem entrega no romaneio',
+    example: 'Carlos Lima',
+  },
   retirador: {
     tag: 'retirador',
     description: 'Assinatura de quem retira no romaneio',
     example: 'Assinatura',
+  },
+  retirador_nome: {
+    tag: 'retirador_nome',
+    description: 'Nome legível de quem retira no romaneio',
+    example: 'Maria Souza',
   },
   data_retirada: {
     tag: 'data_retirada',
@@ -155,7 +170,7 @@ const GROUPS: Group[] = [
   },
   {
     title: 'Operação',
-    tags: ['data', 'deposito_origem', 'deposito_destino'],
+    tags: ['numero_documento', 'data', 'deposito_origem', 'deposito_destino'],
   },
   {
     title: 'Itens',
@@ -163,7 +178,7 @@ const GROUPS: Group[] = [
   },
   {
     title: 'Assinaturas e nomes',
-    tags: ['solicitante_nome', 'solicitante', 'autorizador_nome', 'autorizador', 'almoxarife_nome', 'almoxarife', 'entregue_por', 'retirador', 'data_retirada'],
+    tags: ['solicitante_nome', 'solicitante', 'autorizador_nome', 'autorizador', 'almoxarife_nome', 'almoxarife', 'entregue_por_nome', 'entregue_por', 'retirador_nome', 'retirador', 'data_retirada'],
   },
   {
     title: 'Totais',

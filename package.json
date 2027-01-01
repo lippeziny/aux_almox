@@ -17,7 +17,6 @@
     "expo-sqlite": "~58.0.19",
     "expo-status-bar": "~58.0.6",
     "fflate": "^0.8.2",
-    "jszip": "^3.10.1",
     "react": "19.3.0",
     "react-native": "0.88.2",
     "react-native-safe-area-context": "~5.11.1",

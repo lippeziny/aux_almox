@@ -139,6 +139,7 @@ export interface Operation {
   requesterSignature?: string | null;
   signatures: OperationSignatures;
   headerSnapshotJson?: string | null;
+  documentNumber?: string | null;
   generatedFilePath: string | null;
   stockApplied: boolean;
   stockEffect: StockEffect | null;

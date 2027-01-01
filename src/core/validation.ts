@@ -67,9 +67,19 @@ export function operationWarnings(_op: Operation): string[] {
   return [];
 }
 
+export function isBlankItem(it: Pick<OperationItem, 'code' | 'description' | 'quantity' | 'unitPrice'>): boolean {
+  return (
+    !(it.code ?? '').trim() &&
+    !(it.description ?? '').trim() &&
+    !((it.quantity ?? 0) > 0) &&
+    (it.unitPrice === null || it.unitPrice === undefined)
+  );
+}
+
 export function validateForFinalize(op: Operation, stock?: StockEntry[]): string[] {
   const errors: string[] = [];
-  if (!op.items || op.items.length === 0) errors.push('Adicione ao menos um item.');
+  const items = (op.items ?? []).filter((it) => !isBlankItem(it));
+  if (items.length === 0) errors.push('Adicione ao menos um item.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(op.operationDate || '')) errors.push('Informe uma data válida.');
   if (op.type === 'manifest') {
     for (const f of nameFields(op.type)) {
@@ -93,7 +103,7 @@ export function validateForFinalize(op: Operation, stock?: StockEntry[]): string
   if (op.type === 'transfer') {
     if (!op.originWarehouse.trim() && op.originScope !== 'all') errors.push('Escolha o depósito de origem.');
     const dest = op.destinationWarehouse.trim();
-    const hasCostCenter = (op.items ?? []).some((it) => (it.costCenter ?? '').trim() !== '');
+    const hasCostCenter = items.some((it) => (it.costCenter ?? '').trim() !== '');
     if (!dest && !hasCostCenter) {
       errors.push('Informe o centro de custo/obra ou o depósito destino.');
     }
@@ -106,7 +116,7 @@ export function validateForFinalize(op: Operation, stock?: StockEntry[]): string
     if (!op.destinationWarehouse.trim()) errors.push('Informe o depósito destino.');
   }
   const seenItems: OperationItem[] = [];
-  for (const it of op.items ?? []) {
+  for (const it of items) {
     const name = it.description.trim() || it.code.trim() || `posição ${it.position}`;
     if (isDuplicateItem(seenItems, it, op.type)) {
       errors.push(`Item ${it.position} (${name}): item repetido.`);

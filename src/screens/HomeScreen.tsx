@@ -6,11 +6,12 @@ import type { RootStackParamList } from '../navigation';
 import { BigButton, Card, Dialog, Header, Reveal, Screen, SectionLabel, StatusBadge, TypeBadge } from '../ui/components';
 import { colors, mono, space } from '../theme';
 import { todayIso, formatDateTimeBr } from '../core/format';
-import { deleteDraftOperation, describeOperation } from '../services/operations';
+import { deleteDraftOperation, describeOperation, createOperationWithDefaults } from '../services/operations';
 import type { Operation, OperationType } from '../core/types';
 import { displayName } from '../core/validation';
 import { useReloadOnFocus } from '../ui/hooks';
 import { Icon } from '../ui/icons';
+import { StockConsultModal } from './StockConsult';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
@@ -24,6 +25,7 @@ export function HomeScreen({ navigation }: Props) {
   const [deleting, setDeleting] = useState<Operation | null>(null);
   const [busyDelete, setBusyDelete] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [consultOpen, setConsultOpen] = useState(false);
 
   const load = useCallback(async () => {
     const [d, sc, sap] = await Promise.all([repo.listDrafts(), repo.countStockItems(), repo.countSapItems()]);
@@ -48,11 +50,17 @@ export function HomeScreen({ navigation }: Props) {
     }
   };
 
+  const searchStockForConsult = useCallback(
+    (q: string) => repo.searchStock(q, { limit: 60 }),
+    [repo],
+  );
+  const getSapItemForConsult = useCallback((code: string) => repo.getSapItem(code), [repo]);
+
   const start = async (type: OperationType) => {
     if (creating) return;
     setCreating(type);
     try {
-      const id = await repo.createOperation(type, todayIso());
+      const id = await createOperationWithDefaults(repo, type, todayIso());
       navigation.navigate('Operation', { opId: id });
     } finally {
       setCreating(null);
@@ -184,6 +192,17 @@ export function HomeScreen({ navigation }: Props) {
       </Reveal>
 
       <SectionLabel>Consultar</SectionLabel>
+      <Reveal delay={180}>
+        <BigButton
+          label="Consulta de estoque"
+          sublabel="Saldo por depósito e dados da Base SAP"
+          icon="search"
+          variant="secondary"
+          onPress={() => setConsultOpen(true)}
+          style={styles.actionBtn}
+          testID="open-stock-consult"
+        />
+      </Reveal>
       <Reveal delay={200}>
         <BigButton
           label="Histórico"
@@ -206,6 +225,12 @@ export function HomeScreen({ navigation }: Props) {
           testID="open-settings"
         />
       </Reveal>
+      <StockConsultModal
+        visible={consultOpen}
+        onClose={() => setConsultOpen(false)}
+        searchStock={searchStockForConsult}
+        getSapItem={getSapItemForConsult}
+      />
       <Dialog
         visible={!!deleting}
         title="Excluir rascunho"

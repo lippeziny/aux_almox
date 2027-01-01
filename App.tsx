@@ -17,13 +17,11 @@ import { SitesScreen } from './src/screens/SitesScreen';
 import { LabelsListScreen } from './src/screens/LabelsListScreen';
 import { TemplatesScreen } from './src/screens/TemplatesScreen';
 import { ImportScreen } from './src/screens/ImportScreen';
-import { OperationEditorScreen } from './src/screens/OperationEditorScreen';
-import { ClosingScreen } from './src/screens/ClosingScreen';
+import { DocumentScreen } from './src/screens/DocumentScreen';
 import { SignatureScreen } from './src/screens/SignatureScreen';
 import { SignatureLayoutScreen } from './src/screens/SignatureLayoutScreen';
 import { ResultScreen } from './src/screens/ResultScreen';
 import { HistoryScreen } from './src/screens/HistoryScreen';
-import { OperationDetailScreen } from './src/screens/OperationDetailScreen';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
@@ -129,8 +127,7 @@ export default function App() {
             <Stack.Screen name="LabelsList" component={LabelsListScreen} />
             <Stack.Screen name="Templates" component={TemplatesScreen} />
             <Stack.Screen name="Import" component={ImportScreen} />
-            <Stack.Screen name="Operation" component={OperationEditorScreen} />
-            <Stack.Screen name="Closing" component={ClosingScreen} />
+            <Stack.Screen name="Operation" component={DocumentScreen} />
             <Stack.Screen
               name="Signature"
               component={SignatureScreen}
@@ -139,7 +136,6 @@ export default function App() {
             <Stack.Screen name="SignatureLayout" component={SignatureLayoutScreen} />
             <Stack.Screen name="Result" component={ResultScreen} />
             <Stack.Screen name="History" component={HistoryScreen} />
-            <Stack.Screen name="OperationDetail" component={OperationDetailScreen} />
           </Stack.Navigator>
         </NavigationContainer>
       </RuntimeProvider>

@@ -26,6 +26,7 @@ export interface LabelItem {
 export interface LabelBuildContext {
   date: string;
   issueDate?: Date;
+  documentNumber?: string | null;
   originWarehouse?: string;
   destinationWarehouse?: string;
   requesterName?: string;
@@ -67,7 +68,10 @@ export const KNOWN_TAGS = [
   'almoxarife_nome',
   'entregue_por',
   'retirador',
+  'retirador_nome',
+  'entregue_por_nome',
   'data_retirada',
+  'numero_documento',
   'total',
   ...ITEM_TAGS,
   ...HEADER_TAGS,
@@ -113,7 +117,15 @@ const ALIASES: Record<string, string> = {
   almoxarife_nome: 'almoxarife_nome',
   nome_almoxarife: 'almoxarife_nome',
   entregue_por: 'entregue_por',
+  entregue_por_nome: 'entregue_por_nome',
+  nome_entregue_por: 'entregue_por_nome',
   retirador: 'retirador',
+  retirador_nome: 'retirador_nome',
+  nome_retirador: 'retirador_nome',
+  numero_documento: 'numero_documento',
+  numero: 'numero_documento',
+  num_documento: 'numero_documento',
+  documento: 'numero_documento',
   item: 'item',
   aplicacao: 'aplicacao',
   codigo_formulario: 'codigo_formulario',
@@ -435,7 +447,12 @@ function valueForTag(canonical: string, item: LabelItem | null, index: number, c
     case 'entregue_por':
       return (ctx.clerkName ?? '').trim();
     case 'retirador':
+    case 'retirador_nome':
       return (ctx.requesterName ?? '').trim();
+    case 'entregue_por_nome':
+      return (ctx.clerkName ?? '').trim();
+    case 'numero_documento':
+      return (ctx.documentNumber ?? '').trim();
     case 'data_retirada':
       return isoToBr(ctx.date);
     case 'total':

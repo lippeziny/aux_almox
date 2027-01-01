@@ -175,7 +175,7 @@ export function ResultScreen({ navigation, route }: Props) {
           onPress={() =>
             op.status === 'draft'
               ? navigation.replace('Operation', { opId })
-              : navigation.replace('OperationDetail', { opId })
+              : navigation.replace('Operation', { opId })
           }
           style={styles.mb}
         />

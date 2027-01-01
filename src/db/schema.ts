@@ -166,6 +166,19 @@ ALTER TABLE doc_template ADD COLUMN signature_boxes_json TEXT NOT NULL DEFAULT '
 ALTER TABLE custom_template ADD COLUMN signature_boxes_json TEXT NOT NULL DEFAULT '';
 `,
   },
+  {
+    version: 5,
+    name: 'phase-1-4-document-number',
+    sql: `
+ALTER TABLE operation ADD COLUMN document_number TEXT;
+CREATE TABLE IF NOT EXISTS doc_sequence (
+  type TEXT NOT NULL,
+  year INTEGER NOT NULL,
+  last_number INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (type, year)
+);
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

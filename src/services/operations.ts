@@ -1,8 +1,9 @@
 import { buildFileName, pad2, roundTo } from '../core/format';
+import { documentNumberYear, formatDocumentNumber } from '../core/documentLayout';
 import { buildUpdatedStockWorkbook, exportStockFileName } from '../core/exportStock';
 import { normalizeText } from '../core/text';
 import { planApply, planRevert, toStockChanges, type PlannedSet } from '../core/stock';
-import { nameFields, normalizedRequesterMode, requesterDisplay, validateForFinalize } from '../core/validation';
+import { isBlankItem, nameFields, normalizedRequesterMode, requesterDisplay, validateForFinalize } from '../core/validation';
 import {
   analyzeTemplate,
   defaultHeaderValues,
@@ -126,9 +127,12 @@ async function readSignature(fs: FileStore, signatures: OperationSignatures, key
 }
 
 export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number, now: Date = new Date()): Promise<{ operation: Operation; filePath: string; fileName: string; pages: number }> {
-  const op = await repo.getOperation(opId);
-  if (!op) throw new Error('Operação não encontrada.');
-  if (op.status !== 'draft') throw new Error('Só é possível finalizar uma operação em rascunho.');
+  const raw = await repo.getOperation(opId);
+  if (!raw) throw new Error('Operação não encontrada.');
+  if (raw.status !== 'draft') throw new Error('Só é possível finalizar uma operação em rascunho.');
+  // Linhas em branco são só espaço de digitação na tabela: não viram item no documento.
+  const cleanItems = (raw.items ?? []).filter((it) => !isBlankItem(it)).map((it, i) => ({ ...it, position: i + 1 }));
+  const op: Operation = { ...raw, items: cleanItems };
 
   let stock: StockEntry[] | undefined;
   if (op.type !== 'manifest') {
@@ -158,6 +162,10 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
   };
   const signatureBoxes = parseSignatureBoxes(template.signatureBoxesJson);
 
+  const numberYear = documentNumberYear(op.operationDate, now);
+  const numberSeq = await repo.allocateDocumentNumber(op.type, numberYear);
+  const documentNumber = formatDocumentNumber(op.type, numberYear, numberSeq);
+
   let bytes: Uint8Array;
   let pages: number;
   try {
@@ -175,6 +183,7 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
         ctx = {
           date: op.operationDate,
           issueDate: now,
+          documentNumber,
           originWarehouse: op.originWarehouse.trim(),
           destinationWarehouse: op.destinationWarehouse.trim(),
           requesterName: op.requesterName.trim(),
@@ -207,6 +216,7 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
         ctx = {
           date: op.operationDate,
           issueDate: now,
+          documentNumber,
           originWarehouse: op.originWarehouse.trim(),
           destinationWarehouse: op.destinationWarehouse.trim(),
           requesterName: op.requesterName.trim(),
@@ -326,11 +336,15 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
   const timestamp = now.toISOString();
   await repo.updateOperationFields(opId, {
     status: 'finalized',
+    documentNumber,
     generatedFilePath: filePath,
     headerSnapshotJson: JSON.stringify({ ...headerValues, generatedAt: timestamp }),
     finalizedAt: timestamp,
     updatedAt: timestamp,
   });
+  if (cleanItems.length !== (raw.items ?? []).length) {
+    await repo.saveDraft(op);
+  }
   const updated = (await repo.getOperation(opId))!;
   return { operation: updated, filePath, fileName, pages };
 }
@@ -481,6 +495,43 @@ export function backupCountLimit(): number {
 
 export function timeLabel(date: Date): string {
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+export async function createOperationWithDefaults(
+  repo: Repo,
+  type: Operation['type'],
+  dateIso: string,
+): Promise<number> {
+  const id = await repo.createOperation(type, dateIso);
+  try {
+    const [userName, scopeRaw] = await Promise.all([
+      repo.getSetting('user_name'),
+      repo.getSetting('default_origin_scope'),
+    ]);
+    const patch: Parameters<Repo['updateOperationFields']>[1] = {};
+    if (userName && userName.trim()) patch.clerkName = userName.trim();
+    if (type !== 'manifest') {
+      const scope = (scopeRaw ?? 'all').trim();
+      if (scope && scope !== 'all') {
+        const warehouses = await repo.listWarehouses(true, false);
+        const w = warehouses.find((x) => String(x.id) === scope || normalizeText(x.name) === normalizeText(scope));
+        if (w) {
+          patch.originScope = String(w.id);
+          patch.originWarehouse = w.name;
+        } else {
+          patch.originScope = 'all';
+          patch.originWarehouse = '';
+        }
+      } else {
+        patch.originScope = 'all';
+        patch.originWarehouse = '';
+      }
+    }
+    if (Object.keys(patch).length > 0) await repo.updateOperationFields(id, patch);
+  } catch {
+    // sem padrões: rascunho fica como está
+  }
+  return id;
 }
 
 export async function deleteDraftOperation(repo: Repo, fs: FileStore, opId: number): Promise<void> {

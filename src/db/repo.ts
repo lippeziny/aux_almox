@@ -56,6 +56,7 @@ export interface OperationPatch {
   clerkName?: string;
   signatures?: OperationSignatures;
   headerSnapshotJson?: string;
+  documentNumber?: string | null;
   generatedFilePath?: string | null;
   stockApplied?: boolean;
   stockEffect?: StockEffect | null;
@@ -68,6 +69,7 @@ export interface OperationFilter {
   type?: OperationType;
   status?: OperationStatus;
   pendingOnly?: boolean;
+  documentNumber?: string;
   dateFrom?: string;
   dateTo?: string;
   limit?: number;
@@ -89,6 +91,7 @@ interface OperationRow {
   clerk_name: string;
   signatures: string;
   header_snapshot_json?: string;
+  document_number?: string | null;
   generated_file_path: string | null;
   stock_applied: number;
   stock_effect_json: string | null;
@@ -140,6 +143,7 @@ function mapOperation(row: OperationRow, items: OperationItem[]): Operation {
     clerkName: row.clerk_name ?? '',
     signatures: parseJson<OperationSignatures>(row.signatures, {}),
     headerSnapshotJson: row.header_snapshot_json ?? '',
+    documentNumber: row.document_number ?? null,
     generatedFilePath: row.generated_file_path,
     stockApplied: !!row.stock_applied,
     stockEffect: parseJson<StockEffect | null>(row.stock_effect_json, null),
@@ -615,6 +619,22 @@ export class Repo {
     return res.lastInsertRowId;
   }
 
+  async allocateDocumentNumber(type: OperationType, year: number): Promise<number> {
+    return this.db.transaction(async (tx) => {
+      const row = await tx.get<{ last_number: number }>(
+        'SELECT last_number FROM doc_sequence WHERE type = ? AND year = ?',
+        [type, year],
+      );
+      const next = (row ? Number(row.last_number) : 0) + 1;
+      if (row) {
+        await tx.run('UPDATE doc_sequence SET last_number = ? WHERE type = ? AND year = ?', [next, type, year]);
+      } else {
+        await tx.run('INSERT INTO doc_sequence (type, year, last_number) VALUES (?, ?, ?)', [type, year, next]);
+      }
+      return next;
+    });
+  }
+
   async getOperation(id: number): Promise<Operation | null> {
     const row = await this.db.get<OperationRow>(`${OP_SELECT} WHERE o.id = ?`, [id]);
     if (!row) return null;
@@ -636,6 +656,10 @@ export class Repo {
     }
     if (filter.pendingOnly) {
       conds.push(`o.status IN ('draft', 'finalized')`);
+    }
+    if (filter.documentNumber && filter.documentNumber.trim()) {
+      conds.push(`document_number LIKE ? ESCAPE '\\'`);
+      params.push(`%${escapeLike(filter.documentNumber.trim())}%`);
     }
     if (filter.dateFrom) {
       conds.push('o.operation_date >= ?');
@@ -725,6 +749,7 @@ export class Repo {
     if (patch.clerkName !== undefined) add('clerk_name', patch.clerkName);
     if (patch.signatures !== undefined) add('signatures', JSON.stringify(patch.signatures));
     if (patch.headerSnapshotJson !== undefined) add('header_snapshot_json', patch.headerSnapshotJson);
+    if (patch.documentNumber !== undefined) add('document_number', patch.documentNumber);
     if (patch.generatedFilePath !== undefined) add('generated_file_path', patch.generatedFilePath);
     if (patch.stockApplied !== undefined) add('stock_applied', patch.stockApplied ? 1 : 0);
     if (patch.stockEffect !== undefined) add('stock_effect_json', patch.stockEffect === null ? null : JSON.stringify(patch.stockEffect));

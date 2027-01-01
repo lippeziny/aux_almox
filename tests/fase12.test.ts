@@ -65,7 +65,7 @@ test('migração v3 converte dados legados e mantém compatibilidade', async () 
      VALUES ('withdrawal', 'draft', '2026-12-20', 'cost_center', 'Obra Legada', '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z')`,
   );
   await migrate(db);
-  assert.equal(SCHEMA_VERSION, 4);
+  assert.equal(SCHEMA_VERSION, 5);
   const repo = new Repo(db);
   const sites = await repo.listSites();
   assert.deepEqual(sites.map((s) => s.name), ['Obra Legada']);
@@ -204,7 +204,7 @@ test('motor de etiquetas: análise, aliases, avisos e preenchimento', () => {
   const wb = parseWorkbook(bytes);
   const sheetName = wb.sheetNames[0];
   assert.equal(cellOf(wb, sheetName, 'D3'), 'Código:\r\nFOR ALM 01');
-  assert.equal(cellOf(wb, sheetName, 'H3'), 'Revisão:\r\n777');
+  assert.equal(cellOf(wb, sheetName, 'H3'), 'Revisão: 777\r\nNº do documento: ');
   assert.equal(cellOf(wb, sheetName, 'Q3'), 'Data de emissão:\r\n01/02/2026');
   assert.ok(cellOf(wb, sheetName, 'T3').includes('20/12/2026'));
   assert.equal(cellOf(wb, sheetName, 'A5'), '2');

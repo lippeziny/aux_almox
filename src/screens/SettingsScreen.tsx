@@ -1,10 +1,10 @@
 import React, { useCallback, useState } from 'react';
-import { StyleSheet, Switch, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import * as Sharing from 'expo-sharing';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useRuntime } from '../services/RuntimeContext';
 import type { RootStackParamList } from '../navigation';
-import { BigButton, Card, Dialog, Field, Header, LoadingView, Screen, SectionLabel } from '../ui/components';
+import { BigButton, Card, Chip, Dialog, Field, Header, LoadingView, Screen, SectionLabel } from '../ui/components';
 import { colors, mono, space } from '../theme';
 import { formatDateTimeBr } from '../core/format';
 import { useReloadOnFocus } from '../ui/hooks';
@@ -23,20 +23,29 @@ export function SettingsScreen({ navigation }: Props) {
   const [sapLog, setSapLog] = useState<ImportLog | null>(null);
   const [showOptional, setShowOptional] = useState(false);
   const [userName, setUserName] = useState('');
+  const [defaultOrigin, setDefaultOrigin] = useState('all');
+  const [defaultUnit, setDefaultUnit] = useState('');
+  const [defaultCostCenter, setDefaultCostCenter] = useState('');
   const [loaded, setLoaded] = useState(false);
 
   const load = useCallback(async () => {
-    const [stock, sap, pref, whs, savedUserName] = await Promise.all([
+    const [stock, sap, pref, whs, savedUserName, savedOrigin, savedUnit, savedCostCenter] = await Promise.all([
       repo.lastImport('stock'),
       repo.lastImport('sap'),
       repo.getSetting('mostrar_status_opcionais'),
       repo.listWarehouses(false),
       repo.getSetting('user_name'),
+      repo.getSetting('default_origin_scope'),
+      repo.getSetting('default_unit'),
+      repo.getSetting('default_cost_center'),
     ]);
     setStockLog(stock);
     setSapLog(sap);
     setShowOptional(pref === '1');
     setUserName(savedUserName ?? '');
+    setDefaultOrigin(savedOrigin && savedOrigin.trim() ? savedOrigin.trim() : 'all');
+    setDefaultUnit(savedUnit ?? '');
+    setDefaultCostCenter(savedCostCenter ?? '');
     setWarehouses(whs);
     setLoaded(true);
   }, [repo]);
@@ -48,6 +57,35 @@ export function SettingsScreen({ navigation }: Props) {
       setUserName((v) => v.trim());
     } catch {
       // será salvo novamente ao digitar
+    }
+  };
+
+  const persistDefaultOrigin = async (value: string) => {
+    setDefaultOrigin(value);
+    try {
+      await repo.setSetting('default_origin_scope', value);
+    } catch {
+      // mantém o valor em tela; será salvo de novo ao tocar
+    }
+  };
+
+  const persistDefaultUnit = async () => {
+    const v = defaultUnit.trim();
+    setDefaultUnit(v);
+    try {
+      await repo.setSetting('default_unit', v);
+    } catch {
+      // sem persistência neste toque
+    }
+  };
+
+  const persistDefaultCostCenter = async () => {
+    const v = defaultCostCenter.trim();
+    setDefaultCostCenter(v);
+    try {
+      await repo.setSetting('default_cost_center', v);
+    } catch {
+      // sem persistência neste toque
     }
   };
 
@@ -252,6 +290,63 @@ O arquivo fica guardado na pasta de backup do app (backups/estoque).`,
             )}
           </Card>
 
+          <SectionLabel>Valores padrão</SectionLabel>
+          <Card style={styles.card}>
+            <Text style={styles.cardTitle}>Depósito de origem</Text>
+            <Text style={styles.logEmpty}>
+              Aplicado a novos documentos de baixa e transferência. Também pode ser trocado em cada documento.
+            </Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.originRow}
+            >
+              <Chip
+                label="Todos"
+                selected={defaultOrigin === 'all'}
+                onPress={() => void persistDefaultOrigin('all')}
+                accessibilityLabel="Depósito de origem: todos"
+              />
+              {warehouses
+                .filter((w) => w.active)
+                .map((w) => (
+                  <Chip
+                    key={w.id}
+                    label={w.name}
+                    selected={defaultOrigin === String(w.id)}
+                    onPress={() => void persistDefaultOrigin(String(w.id))}
+                    accessibilityLabel={`Depósito de origem padrão: ${w.name}`}
+                  />
+                ))}
+            </ScrollView>
+          </Card>
+          <Card style={styles.card}>
+            <Field
+              label="Unidade padrão"
+              value={defaultUnit}
+              onChangeText={setDefaultUnit}
+              onBlur={() => void persistDefaultUnit()}
+              placeholder="Ex.: UN"
+              hint="Preenche a unidade de linhas novas. Pode ajustar em cada linha."
+              autoCapitalize="characters"
+              autoCorrect={false}
+              returnKeyType="done"
+              testID="settings-default-unit"
+            />
+          </Card>
+          <Card style={styles.card}>
+            <Field
+              label="Centro de custo padrão (opcional)"
+              value={defaultCostCenter}
+              onChangeText={setDefaultCostCenter}
+              onBlur={() => void persistDefaultCostCenter()}
+              placeholder="Ex.: 4200"
+              hint="Preenche o centro de custo de linhas novas em transferências. Pode ajustar em cada linha."
+              returnKeyType="done"
+              testID="settings-default-cost-center"
+            />
+          </Card>
+
           <SectionLabel>Preferências</SectionLabel>
           <Card style={styles.card}>
             <Field
@@ -309,6 +404,7 @@ const styles = StyleSheet.create({
   prefCard: { flexDirection: 'row', alignItems: 'center', gap: space.md },
   prefText: { flex: 1 },
   switch: { transform: [{ scaleX: 1.25 }, { scaleY: 1.25 }] },
+  originRow: { gap: space.sm, paddingVertical: space.xs, paddingRight: space.sm, marginTop: space.sm },
   whRow: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: space.sm, borderTopWidth: 1, borderTopColor: colors.line },
   whName: { fontSize: 19, fontWeight: '700', color: colors.ink },
 });

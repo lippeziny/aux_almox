@@ -144,3 +144,45 @@ Registro das decisões tomadas durante a construção, incluindo as opções pad
 - `app.json` declara `INTERNET` e `REQUEST_INSTALL_PACKAGES` e `extra.buildCode = 1` para builds locais. `expo-constants` passou a dependência direta (`~58.0.16`, mesma versão já presente no lock).
 - Primeira instalação desta versão com atualizador precisa ser manual (o APK antigo não tinha o código); depois dela, cada abertura busca e instala builds mais novos publicados pela CI.
 - Testes puros em `tests/update.test.ts`: parse de release com versão/build, release legada com crase, escolha de APK canônico, rejeição de release inválida e comparação de build/versão.
+
+## Adendo 4 – Tela de Documento estilo SAP (Fase 1.4)
+
+### Tela única e navegação
+- `DocumentScreen` substitui `OperationEditorScreen`, `ClosingScreen` e `OperationDetailScreen` (arquivos removidos). A rota `Operation` abre a Tela de Documento; um rascunho é editável e finalizado/enviado/impresso/estornado abre em modo exibição. `Result` continua separado para o pós-finalização.
+- A folha fiel ao arquivo (etapa 2, `cellMap`/`SheetRenderer`) fica para entrega separada, conforme o padrão da spec (§12).
+- Layout de colunas e campos derivado das etiquetas do modelo ativo via `analyzeTemplate` + `documentLayout.deriveDocumentLayout`, com fallback pelo tipo. O modelo é lido ao abrir a tela; se ausente/corrompido, cai no padrão do tipo.
+
+### Estrutura e tabela
+- Barra superior fixa: título `Baixa · Rascunho` / `Baixa · BX-2026-000123` (também `Transferência · …` e `Romaneio · …`), indicador `Salvo`/`Salvando…` para rascunho e menu (Item manual no romaneio, Consulta de estoque, Excluir rascunho).
+- Barra de ações: `Verificar` e `Finalizar` no rascunho; `Compartilhar`, `Ver arquivo` e `Estornar` em modo exibição.
+- Tabela com `#` e `Descrição` fixas à esquerda e demais colunas em rolagem horizontal; zoom por pinça (0,75× a 1,6×) que escala larguras, altura de linha e fontes; funciona no celular deitado.
+- Cabeçalho e rodapé da tabela com linhas em branco permitidas: linhas em branco não acendem semáforo, são ignoradas por `checkDocument`/`validateForFinalize` e removidas/renumeradas em `finalizeOperation`.
+- `Aplicar a todas as linhas` aparece ao editar o Centro de custo em transferência.
+
+### Semáforo, barra de status e Verificar
+- Semáforo por linha em `#`: vermelho para erro, amarelo para aviso, nenhum para linha em branco.
+- Barra de status fixa acima da barra de edição/linhas com ícone e cor (erro/aviso/ok/info): mostra o problema da célula selecionada, o saldo `Saldo X UN em <depósito>` (ou preço no romaneio), resumo de seleção múltipla e resumo do documento (`N pendências para finalizar.` / `Tudo certo para finalizar.`).
+- `Verificar` lista todas as pendências (`checkDocument`); tocar em uma leva à célula/campo alvo. `Finalizar` roda a verificação e, havendo erro, abre a lista em vez de finalizar.
+
+### Nomes, assinaturas e finalização
+- Nomes e assinaturas no rodapé da folha em áreas de toque separadas (≥56 dp); solicitante Pessoa/Obra (Pessoa exige nome + assinatura; Obra escolhe ou cadastra obra, com chips). Almoxarife pré-preenchido por `user_name`. Romaneio usa `Entregue por` / `Retirado por`.
+- Número do documento (`BX-`/`TR-`/`RM-AAAA-NNNNNN`) é atribuído no `Finalizar`; o ano vem da data da operação. Rascunho não tem número. Relatórios de erro não consomem sequência.
+- `Estornar` substitui `Cancelar` na ação de cancelamento; histórico e selos mostram `Estornado`. O comportamento de reverter estoque é o mesmo de antes.
+
+### Romaneio e itens
+- Item só da Base SAP (`source = 'sap'`) só é permitido em romaneio; em baixa/transferência é erro de linha. No romaneio, item manual é permitido pelo menu (`Item manual`) e o preço vem da Base SAP (editável). Código sem correspondência no estoque gera `Item não encontrado no estoque`; no romaneio a lupa/consulta procura na Base SAP ou permite digitação manual.
+- Lupa em Código/Descrição abre a busca avançada (estoque local ou Base SAP, com filtro de depósito) e devolve o item à célula. Ao escolher sugestão, Descrição/Und/Preço/Saldo são preenchidos e o foco vai para Qtd.
+- Linha em branco no fim + `＋ Linha`; ações de linha: Duplicar, Inserir acima, Inserir abaixo, Mover ↑/↓, Excluir (com desfazer de 6 s).
+- Excluir rascunho direto pela Tela de Documento e pelo Histórico (toque longo em rascunho).
+
+### Histórico
+- `HistoryScreen` virou tabela ordenável (Nº, Tipo, Data, Status, Itens, Solicitante/Obra; toque no título alterna crescente/decrescente) com filtros de tipo, status, período e busca por número (`documentNumber`), filtro rápido `Pendentes` e selo `Estornado`. Abrir leva à Tela de Documento em modo exibição. Helpers puros em `src/core/history.ts`.
+
+### Consulta de estoque e Valores padrão
+- Botão `Consulta de estoque` no Início: busca item e agrupa o saldo por depósito (só os sob responsabilidade via `repo.searchStock`), tocar abre os dados da Base SAP (descrição, unidade, preço). Componente `StockConsultModal`/`consult.ts`.
+- Configurações → `Valores padrão`: depósito de origem (`default_origin_scope`: `all` ou id do depósito), unidade padrão (`default_unit`) e centro de custo padrão opcional (`default_cost_center`). Aplicados em `createOperationWithDefaults` e nas linhas novas da Tela de Documento; o depósito de origem não é aplicado a romaneio. Trocar o depósito de origem no documento não limpa os itens (apenas a consulta de saldo é atualizada).
+
+### Dependências e testes
+- `jszip` removido de `package.json` e `package-lock.json` (o projeto usa `fflate`).
+- Novos testes em `tests/fase14.test.ts`: layout/numeração/migração v5, etiqueta `{numero_documento}`, semáforo e Verificar, ordenação/filtros do histórico, agrupamento da consulta de estoque e aplicação dos valores padrão.
+- Suíte completa (`npx tsx --test tests/*.test.ts`) com 59 testes passando e `npx tsc --noEmit` sem erros. O APK de teste continua dependendo da CI (sem projeto Android nativo/SDK neste ambiente).
