@@ -232,6 +232,17 @@ O arquivo fica guardado na pasta de backup do app (backups/estoque).`,
             ) : null}
           </Card>
 
+          <SectionLabel>Configuração inicial</SectionLabel>
+          <BigButton
+            label="Rodar configuração inicial"
+            sublabel="Nome, assinatura padrão, depósitos com apelido, obras e valores padrão"
+            icon="settings"
+            variant="secondary"
+            onPress={() => navigation.navigate('Setup', { fromSettings: true })}
+            style={styles.rowBtn}
+            testID="open-setup"
+          />
+
           <SectionLabel>Cadastros</SectionLabel>
           <BigButton
             label="Depósitos"

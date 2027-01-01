@@ -6,6 +6,7 @@ import type { RootStackParamList } from '../navigation';
 import { BigButton, Card, Dialog, Header, Reveal, Screen, SectionLabel, StatusBadge, TypeBadge } from '../ui/components';
 import { colors, mono, space } from '../theme';
 import { todayIso, formatDateTimeBr } from '../core/format';
+import { SETUP_DONE_KEY } from '../core/setup';
 import { deleteDraftOperation, describeOperation, createOperationWithDefaults } from '../services/operations';
 import type { Operation, OperationType } from '../core/types';
 import { displayName } from '../core/validation';
@@ -26,12 +27,19 @@ export function HomeScreen({ navigation }: Props) {
   const [busyDelete, setBusyDelete] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [consultOpen, setConsultOpen] = useState(false);
+  const [setupDone, setSetupDone] = useState(true);
 
   const load = useCallback(async () => {
-    const [d, sc, sap] = await Promise.all([repo.listDrafts(), repo.countStockItems(), repo.countSapItems()]);
+    const [d, sc, sap, done] = await Promise.all([
+      repo.listDrafts(),
+      repo.countStockItems(),
+      repo.countSapItems(),
+      repo.getSetting(SETUP_DONE_KEY),
+    ]);
     setDrafts(d);
     setStockCount(sc);
     setSapCount(sap);
+    setSetupDone(done === '1');
     setLoaded(true);
   }, [repo]);
   useReloadOnFocus(load);
@@ -60,7 +68,7 @@ export function HomeScreen({ navigation }: Props) {
     if (creating) return;
     setCreating(type);
     try {
-      const id = await createOperationWithDefaults(repo, type, todayIso());
+      const id = await createOperationWithDefaults(repo, type, todayIso(), fs);
       navigation.navigate('Operation', { opId: id });
     } finally {
       setCreating(null);
@@ -74,6 +82,29 @@ export function HomeScreen({ navigation }: Props) {
         title="Almoxarife"
         subtitle="Baixa, transferência e romaneio fora de estoque"
       />
+
+      {loaded && !setupDone ? (
+        <Reveal>
+          <Card tone="accent" style={styles.banner}>
+            <View style={styles.bannerHead}>
+              <Icon name="settings" size={24} color={colors.accentInk} />
+              <Text style={styles.bannerTitle}>Configuração inicial pendente</Text>
+            </View>
+            <Text style={styles.bannerText}>
+              Informe seu nome, a assinatura padrão, os depósitos sob sua responsabilidade e os valores padrão em
+              poucos passos.
+            </Text>
+            <BigButton
+              label="Continuar configuração"
+              variant="dark"
+              icon="arrow-right"
+              onPress={() => navigation.navigate('Setup')}
+              style={styles.bannerBtn}
+              testID="home-open-setup"
+            />
+          </Card>
+        </Reveal>
+      ) : null}
 
       {loaded && stockCount === 0 ? (
         <Reveal>

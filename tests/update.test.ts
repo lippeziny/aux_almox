@@ -62,6 +62,43 @@ test('seleciona APK canônico e rejeita release inválida', () => {
   assert.equal(parseGithubRelease(null), null);
 });
 
+test('interpreta release versionada (tag vX.Y.Z) como as do GitHub Releases', () => {
+  const info = parseGithubRelease({
+    draft: false,
+    prerelease: false,
+    tag_name: 'v1.0.57',
+    name: 'Almoxarife v1.0.57',
+    body:
+      'APK Android do Almoxarife (release signed).\n\nVersão: `1.0.57` · Build: `#1057` · Commit: `abc123`\n\nArquivo: `almoxarife-v1.0.57.apk`',
+    assets: [
+      {
+        name: 'almoxarife-v1.0.57.apk',
+        browser_download_url: 'https://github.com/lippeziny/aux_almox/releases/download/v1.0.57/almoxarife-v1.0.57.apk',
+        size: 46200000,
+      },
+    ],
+  });
+  assert.ok(info);
+  assert.equal(info?.build, 1057);
+  assert.equal(info?.version, '1.0.57');
+  assert.equal(info?.assetName, 'almoxarife-v1.0.57.apk');
+  assert.equal(isUpdateAvailable(1056, '1.0.56', info!), true);
+  assert.equal(isUpdateAvailable(1057, '1.0.57', info!), false);
+});
+
+test('release versionada só com o nome da tag ainda informa versão', () => {
+  const info = parseGithubRelease({
+    tag_name: 'v2.1.0',
+    name: 'Almoxarife v2.1.0',
+    assets: [
+      { name: 'almoxarife-v2.1.0.apk', browser_download_url: 'https://github.com/lippeziny/aux_almox/releases/download/v2.1.0/almoxarife-v2.1.0.apk', size: 46000000 },
+    ],
+  });
+  assert.equal(info?.version, '2.1.0');
+  assert.equal(isUpdateAvailable(1, '1.0.0', info!), true);
+  assert.equal(isUpdateAvailable(2, '2.1.0', info!), false);
+});
+
 test('compara builds e versões para decidir atualização', () => {
   assert.equal(isUpdateAvailable(1, '1.0.0', { build: 7, version: '1.0.0' }), true);
   assert.equal(isUpdateAvailable(1007, '1.0.7', { build: 1007, version: '1.0.7' }), false);

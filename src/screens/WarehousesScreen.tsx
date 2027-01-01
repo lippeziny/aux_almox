@@ -7,6 +7,7 @@ import { BigButton, Card, Dialog, EmptyState, Field, Header, LoadingView, Screen
 import { colors, space } from '../theme';
 import { useReloadOnFocus } from '../ui/hooks';
 import type { Warehouse } from '../core/types';
+import { normalizeText } from '../core/text';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Warehouses'>;
 
@@ -20,12 +21,41 @@ export function WarehousesScreen({ navigation }: Props) {
   const [toggling, setToggling] = useState<Warehouse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [nickDrafts, setNickDrafts] = useState<Record<number, string>>({});
+  const [nickErrors, setNickErrors] = useState<Record<number, string>>({});
 
   const load = useCallback(async () => {
     const list = await repo.listWarehouses(false);
     setWarehouses(list);
+    const drafts: Record<number, string> = {};
+    for (const w of list) drafts[w.id] = w.nickname ?? '';
+    setNickDrafts(drafts);
     setLoaded(true);
   }, [repo]);
+
+  const commitNickname = async (w: Warehouse) => {
+    const value = (nickDrafts[w.id] ?? '').trim();
+    if (value === (w.nickname ?? '')) return;
+    if (value) {
+      const key = normalizeText(value);
+      const dup = warehouses.some((o) => o.id !== w.id && normalizeText(o.nickname ?? '') === key);
+      if (dup) {
+        setNickErrors((prev) => ({ ...prev, [w.id]: 'Este apelido já está em uso em outro depósito.' }));
+        return;
+      }
+    }
+    try {
+      await repo.setWarehouseNickname(w.id, value);
+      setNickErrors((prev) => {
+        const next = { ...prev };
+        delete next[w.id];
+        return next;
+      });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
   useReloadOnFocus(load);
 
   const openRename = (w: Warehouse) => {
@@ -73,7 +103,7 @@ export function WarehousesScreen({ navigation }: Props) {
         <Header
           eyebrow="CONFIGURAÇÕES"
           title="Depósitos"
-          subtitle="Depósitos vindos da planilha de estoque"
+          subtitle="Renomear, apelido, ativar e desativar"
           onBack={() => navigation.goBack()}
         />
         {!loaded ? (
@@ -100,6 +130,26 @@ export function WarehousesScreen({ navigation }: Props) {
                   Não aparece nas buscas de novos itens. O estoque existente é mantido.
                 </Text>
               ) : null}
+              <Field
+                label="Apelido"
+                value={nickDrafts[w.id] ?? ''}
+                onChangeText={(t) => {
+                  setNickDrafts((prev) => ({ ...prev, [w.id]: t }));
+                  setNickErrors((prev) => {
+                    if (!prev[w.id]) return prev;
+                    const next = { ...prev };
+                    delete next[w.id];
+                    return next;
+                  });
+                }}
+                onBlur={() => void commitNickname(w)}
+                placeholder="Ex.: Depósito A, Almox 2"
+                hint="Nome curto nas buscas e seleções. Vazio usa o nome oficial."
+                error={nickErrors[w.id] ?? null}
+                autoCapitalize="characters"
+                returnKeyType="done"
+                testID={`warehouse-nickname-${w.id}`}
+              />
               <View style={styles.actions}>
                 <BigButton
                   label="Renomear"

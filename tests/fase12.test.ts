@@ -65,7 +65,7 @@ test('migração v3 converte dados legados e mantém compatibilidade', async () 
      VALUES ('withdrawal', 'draft', '2026-12-20', 'cost_center', 'Obra Legada', '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z')`,
   );
   await migrate(db);
-  assert.equal(SCHEMA_VERSION, 5);
+  assert.equal(SCHEMA_VERSION, 6);
   const repo = new Repo(db);
   const sites = await repo.listSites();
   assert.deepEqual(sites.map((s) => s.name), ['Obra Legada']);

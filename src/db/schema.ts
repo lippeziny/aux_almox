@@ -179,6 +179,13 @@ CREATE TABLE IF NOT EXISTS doc_sequence (
 );
 `,
   },
+  {
+    version: 6,
+    name: 'warehouse-nickname',
+    sql: `
+ALTER TABLE warehouse ADD COLUMN nickname TEXT NOT NULL DEFAULT '';
+`,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

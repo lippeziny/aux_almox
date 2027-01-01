@@ -10,6 +10,10 @@ export interface FileStore {
   uri(path: string): string;
 }
 
+/** Chave em setting com o caminho da assinatura padrão do almoxarife deste dispositivo. */
+export const DEFAULT_CLERK_SIGNATURE_KEY = 'default_clerk_signature';
+export const DEFAULT_CLERK_SIGNATURE_PATH = 'signatures/almoxarife_padrao.png';
+
 export const TEMPLATE_FILES: Record<TemplateKind, string> = {
   manifest: 'templates/romaneio_fora_de_estoque_FOR-ALM-012.xlsx',
   requisition: 'templates/requisicao_interna.xlsx',

@@ -10,6 +10,7 @@ import { checkAndInstallUpdate, type UpdateState } from './src/services/updater'
 import type { RootStackParamList } from './src/navigation';
 import { colors, radius, space } from './src/theme';
 import { BigButton, LoadingView } from './src/ui/components';
+import { SetupScreen } from './src/screens/SetupScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { WarehousesScreen } from './src/screens/WarehousesScreen';
@@ -41,6 +42,7 @@ const navTheme: Theme = {
 
 export default function App() {
   const [runtime, setRuntime] = useState<Runtime | null>(null);
+  const [startRoute, setStartRoute] = useState<'Home' | 'Setup' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [update, setUpdate] = useState<UpdateState | null>(null);
@@ -49,8 +51,16 @@ export default function App() {
     let alive = true;
     setError(null);
     getRuntime()
-      .then((rt) => {
-        if (alive) setRuntime(rt);
+      .then(async (rt) => {
+        let done: string | null = '';
+        try {
+          done = await rt.repo.getSetting('initial_setup_done');
+        } catch {
+          done = '';
+        }
+        if (!alive) return;
+        setStartRoute(done === '1' ? 'Home' : 'Setup');
+        setRuntime(rt);
       })
       .catch((err) => {
         if (alive) setError(err instanceof Error ? err.message : String(err));
@@ -83,7 +93,7 @@ export default function App() {
     };
   }, []);
 
-  if (!runtime) {
+  if (!runtime || !startRoute) {
     return (
       <SafeAreaProvider>
         <StatusBar style="dark" />
@@ -114,12 +124,14 @@ export default function App() {
       <RuntimeProvider runtime={runtime}>
         <NavigationContainer theme={navTheme}>
           <Stack.Navigator
+            initialRouteName={startRoute}
             screenOptions={{
               headerShown: false,
               contentStyle: { backgroundColor: colors.bg },
               animation: 'slide_from_right',
             }}
           >
+            <Stack.Screen name="Setup" component={SetupScreen} />
             <Stack.Screen name="Home" component={HomeScreen} />
             <Stack.Screen name="Settings" component={SettingsScreen} />
             <Stack.Screen name="Warehouses" component={WarehousesScreen} />

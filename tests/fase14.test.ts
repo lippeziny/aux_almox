@@ -180,7 +180,7 @@ test('V1 numeração: prefixo por tipo, ano e seis dígitos', () => {
 test('V1 migração v5: document_number e doc_sequence, dados antigos preservados', async () => {
   const db = createNodeDb();
   await migrate(db);
-  assert.equal(SCHEMA_VERSION, 5);
+  assert.equal(SCHEMA_VERSION, 6);
   const repo = new Repo(db);
   const id = await repo.createOperation('withdrawal', '2026-12-31');
   const op = await repo.getOperation(id);

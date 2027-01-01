@@ -17,6 +17,8 @@ export type RequesterMode = 'signature' | 'site' | 'text' | 'cost_center';
 export interface Warehouse {
   id: number;
   name: string;
+  /** Apelido curto escolhido na configuração; vazio quando não definido. */
+  nickname: string;
   active: boolean;
   managed: boolean;
   siteId: number | null;

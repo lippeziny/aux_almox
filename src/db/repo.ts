@@ -175,6 +175,7 @@ function mapOperationItem(row: OperationItemRow): OperationItem {
 function mapWarehouse(row: {
   id: number;
   name: string;
+  nickname?: string | null;
   active: number;
   managed: number;
   site_id?: number | null;
@@ -183,6 +184,7 @@ function mapWarehouse(row: {
   return {
     id: row.id,
     name: row.name,
+    nickname: row.nickname ?? '',
     active: !!row.active,
     managed: !!row.managed,
     siteId: row.site_id === null || row.site_id === undefined ? null : Number(row.site_id),
@@ -211,14 +213,14 @@ export class Repo {
     const where = conds.length ? ` WHERE ${conds.join(' AND ')}` : '';
     const order = activeOnly ? 'name COLLATE NOCASE' : 'active DESC, name COLLATE NOCASE';
     const rows = await this.db.all<{ id: number; name: string; active: number; managed: number }>(
-      `SELECT id, name, active, managed, site_id, source FROM warehouse${where} ORDER BY ${order}`,
+      `SELECT id, name, nickname, active, managed, site_id, source FROM warehouse${where} ORDER BY ${order}`,
     );
     return rows.map(mapWarehouse);
   }
 
   async getWarehouse(id: number): Promise<Warehouse | null> {
-    const row = await this.db.get<{ id: number; name: string; active: number; managed: number }>(
-      'SELECT id, name, active, managed, site_id, source FROM warehouse WHERE id = ?',
+    const row = await this.db.get<{ id: number; name: string; nickname: string; active: number; managed: number }>(
+      'SELECT id, name, nickname, active, managed, site_id, source FROM warehouse WHERE id = ?',
       [id],
     );
     return row ? mapWarehouse(row) : null;
@@ -227,8 +229,8 @@ export class Repo {
   async findWarehouseByName(name: string): Promise<Warehouse | null> {
     const clean = (name ?? '').trim();
     if (!clean) return null;
-    const row = await this.db.get<{ id: number; name: string; active: number; managed: number }>(
-      'SELECT id, name, active, managed, site_id, source FROM warehouse WHERE name = ? COLLATE NOCASE',
+    const row = await this.db.get<{ id: number; name: string; nickname: string; active: number; managed: number }>(
+      'SELECT id, name, nickname, active, managed, site_id, source FROM warehouse WHERE name = ? COLLATE NOCASE',
       [clean],
     );
     return row ? mapWarehouse(row) : null;
@@ -238,16 +240,32 @@ export class Repo {
     await this.db.run('UPDATE warehouse SET managed = ? WHERE id = ?', [managed ? 1 : 0, id]);
   }
 
-  async addWarehouse(name: string, input: { siteId?: number | null; managed?: boolean; active?: boolean } = {}): Promise<Warehouse> {
+  async addWarehouse(
+    name: string,
+    input: { siteId?: number | null; managed?: boolean; active?: boolean; nickname?: string } = {},
+  ): Promise<Warehouse> {
     const clean = (name ?? '').trim();
     if (!clean) throw new Error('Informe o nome do depósito.');
     const dup = await this.db.get<{ id: number }>('SELECT id FROM warehouse WHERE name = ? COLLATE NOCASE', [clean]);
     if (dup) throw new Error('Já existe um depósito com esse nome.');
+    const nickname = (input.nickname ?? '').trim();
     const res = await this.db.run(
-      "INSERT INTO warehouse (name, active, managed, site_id, source) VALUES (?, ?, ?, ?, 'manual')",
-      [clean, input.active === false ? 0 : 1, input.managed ? 1 : 0, input.siteId ?? null],
+      "INSERT INTO warehouse (name, nickname, active, managed, site_id, source) VALUES (?, ?, ?, ?, ?, 'manual')",
+      [clean, nickname, input.active === false ? 0 : 1, input.managed ? 1 : 0, input.siteId ?? null],
     );
-    return { id: res.lastInsertRowId, name: clean, active: input.active !== false, managed: !!input.managed, siteId: input.siteId ?? null, source: 'manual' };
+    return {
+      id: res.lastInsertRowId,
+      name: clean,
+      nickname,
+      active: input.active !== false,
+      managed: !!input.managed,
+      siteId: input.siteId ?? null,
+      source: 'manual',
+    };
+  }
+
+  async setWarehouseNickname(id: number, nickname: string): Promise<void> {
+    await this.db.run('UPDATE warehouse SET nickname = ? WHERE id = ?', [(nickname ?? '').trim(), id]);
   }
 
   async setWarehouseSite(id: number, siteId: number | null): Promise<void> {
@@ -562,12 +580,12 @@ export class Repo {
     params.push(q, prefix, contains, limit);
     const sql = `
       SELECT si.code AS code, si.description AS description, si.unit AS unit, si.quantity AS quantity,
-             NULL AS unitPrice, si.warehouse_id AS warehouseId, w.name AS warehouseName, 'stock' AS source
+             NULL AS unitPrice, si.warehouse_id AS warehouseId, COALESCE(NULLIF(w.nickname, ''), w.name) AS warehouseName, 'stock' AS source
       FROM stock_item si JOIN warehouse w ON w.id = si.warehouse_id
       WHERE w.active = 1 AND w.managed = 1${where}
         AND ((si.code LIKE ? ESCAPE '\\' OR si.code LIKE ? ESCAPE '\\') OR (${descConds}))
       ORDER BY CASE WHEN si.code = ? THEN 0 WHEN si.code LIKE ? ESCAPE '\\' THEN 1 WHEN si.code LIKE ? ESCAPE '\\' THEN 2 ELSE 3 END,
-               si.code COLLATE NOCASE, w.name COLLATE NOCASE
+               si.code COLLATE NOCASE, COALESCE(NULLIF(w.nickname, ''), w.name) COLLATE NOCASE
       LIMIT ?`;
     return this.db.all<SearchResult>(sql, params);
   }

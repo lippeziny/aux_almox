@@ -75,7 +75,7 @@ function baseOperation(overrides: Partial<Operation> = {}): Operation {
 test('migração v4 guarda posição das assinaturas em modelo ativo e personalizado', async () => {
   const db = createNodeDb();
   await migrate(db);
-  assert.equal(SCHEMA_VERSION, 5);
+  assert.equal(SCHEMA_VERSION, 6);
   const repo = new Repo(db);
   const boxJson = JSON.stringify({ solicitante: { xPct: 10, yPct: 20, wPct: 60, hPct: 50 } });
   await repo.upsertTemplate('requisition', '/tmp/modelo.xlsx', '{}', '{"codigo_formulario":"FOR ALM 01"}', boxJson);

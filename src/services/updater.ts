@@ -1,13 +1,14 @@
 // language: TypeScript, file: src/services/updater.ts
-// Android auto-updater: checks the latest GitHub prerelease on every app open,
+// Android auto-updater: checks the latest GitHub release on every app open,
 // downloads the APK and opens the system package installer.
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as IntentLauncher from 'expo-intent-launcher';
-import { isUpdateAvailable, parseGithubRelease } from '../core/update';
+import { isUpdateAvailable, parseGithubRelease, type UpdateInfo } from '../core/update';
 
-const RELEASE_URL = 'https://api.github.com/repos/lippeziny/aux_almox/releases/tags/apk-latest';
+const LATEST_RELEASE_URL = 'https://api.github.com/repos/lippeziny/aux_almox/releases/latest';
+const LEGACY_RELEASE_URL = 'https://api.github.com/repos/lippeziny/aux_almox/releases/tags/apk-latest';
 
 export type UpdateState =
   | { status: 'available'; build: number | null; version: string }
@@ -47,16 +48,28 @@ function isSupported(): boolean {
   return true;
 }
 
+async function fetchLatestRelease(): Promise<UpdateInfo | null> {
+  for (const url of [LATEST_RELEASE_URL, LEGACY_RELEASE_URL]) {
+    try {
+      const response = await fetch(url, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'Almoxarife-Android-Updater',
+        },
+      });
+      if (!response.ok) continue;
+      const release = parseGithubRelease(await response.json());
+      if (release) return release;
+    } catch {
+      // tenta a próxima origem
+    }
+  }
+  return null;
+}
+
 async function runUpdate(listener?: UpdateListener): Promise<UpdateOutcome> {
   try {
-    const response = await fetch(RELEASE_URL, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'Almoxarife-Android-Updater',
-      },
-    });
-    if (!response.ok) return 'skipped';
-    const release = parseGithubRelease(await response.json());
+    const release = await fetchLatestRelease();
     if (!release) return 'skipped';
     const build = localBuild();
     const version = localVersion();

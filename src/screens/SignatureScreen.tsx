@@ -6,7 +6,7 @@ import * as Haptics from 'expo-haptics';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useRuntime } from '../services/RuntimeContext';
 import type { RootStackParamList } from '../navigation';
-import { saveOperationSignature } from '../services/operations';
+import { saveDefaultClerkSignature, saveOperationSignature } from '../services/operations';
 import { base64ToBytes } from '../services/fileStore';
 import { BigButton, Dialog, Header } from '../ui/components';
 import { colors, radius, space } from '../theme';
@@ -17,6 +17,7 @@ const fmt = (n: number) => (Math.round(n * 10) / 10).toString();
 
 export function SignatureScreen({ navigation, route }: Props) {
   const { opId, sigKey, title, subtitle } = route.params;
+  const isDefault = route.params.defaultSignature === true;
   const { repo, fs } = useRuntime();
   const insets = useSafeAreaInsets();
 
@@ -149,7 +150,12 @@ export function SignatureScreen({ navigation, route }: Props) {
           try {
             const bytes = base64ToBytes(b64);
             if (bytes.length === 0) throw new Error('A assinatura saiu vazia. Tente novamente.');
-            await saveOperationSignature(repo, fs, opId, sigKey, bytes);
+            if (isDefault) {
+              await saveDefaultClerkSignature(repo, fs, bytes);
+            } else {
+              if (opId === undefined || !sigKey) throw new Error('Assinatura sem operação de destino.');
+              await saveOperationSignature(repo, fs, opId, sigKey, bytes);
+            }
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
             navigation.goBack();
           } catch (err) {
@@ -232,7 +238,9 @@ export function SignatureScreen({ navigation, route }: Props) {
             ) : null}
           </View>
           <Text style={styles.tip}>
-            O traço termina na borda e a tela não rola. Toque em Concluir para gravar a assinatura no formulário.
+            {isDefault
+              ? 'A assinatura fica salva como padrão do almoxarife neste dispositivo e entra nas próximas operações. Toque em Concluir para gravar.'
+              : 'O traço termina na borda e a tela não rola. Toque em Concluir para gravar a assinatura no formulário.'}
           </Text>
         </View>
         <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, space.lg) }]}>

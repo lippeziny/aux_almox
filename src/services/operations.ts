@@ -31,6 +31,8 @@ import type {
   TemplateKind,
 } from '../core/types';
 import {
+  DEFAULT_CLERK_SIGNATURE_KEY,
+  DEFAULT_CLERK_SIGNATURE_PATH,
   backupStamp,
   docBackupPath,
   generatedPath,
@@ -469,12 +471,33 @@ export async function removeOperationSignature(repo: Repo, fs: FileStore, opId: 
   };
   if (key === 'requester' && op.type !== 'manifest') patch.requesterSignature = null;
   await repo.updateOperationFields(opId, patch);
-  if (path) {
+  if (path && path !== DEFAULT_CLERK_SIGNATURE_PATH) {
     try {
       await fs.remove(path);
     } catch {
       // ignore
     }
+  }
+}
+
+/** Grava a assinatura padrão do almoxarife para uso em qualquer operação do dispositivo. */
+export async function saveDefaultClerkSignature(repo: Repo, fs: FileStore, png: Uint8Array): Promise<string> {
+  if (!png || png.length === 0) throw new Error('A assinatura saiu vazia. Tente novamente.');
+  await fs.write(DEFAULT_CLERK_SIGNATURE_PATH, png);
+  await repo.setSetting(DEFAULT_CLERK_SIGNATURE_KEY, DEFAULT_CLERK_SIGNATURE_PATH);
+  return DEFAULT_CLERK_SIGNATURE_PATH;
+}
+
+export async function clearDefaultClerkSignature(repo: Repo, fs: FileStore): Promise<void> {
+  await repo.setSetting(DEFAULT_CLERK_SIGNATURE_KEY, '');
+  try {
+    const ref = await repo.db.get<{ n: number }>(
+      'SELECT COUNT(*) AS n FROM operation WHERE signatures LIKE ? OR requester_signature = ?',
+      [`%${DEFAULT_CLERK_SIGNATURE_PATH}%`, DEFAULT_CLERK_SIGNATURE_PATH],
+    );
+    if ((ref?.n ?? 0) === 0 && (await fs.exists(DEFAULT_CLERK_SIGNATURE_PATH))) await fs.remove(DEFAULT_CLERK_SIGNATURE_PATH);
+  } catch {
+    // arquivo já ausente ou em uso por outra operação
   }
 }
 
@@ -506,15 +529,21 @@ export async function createOperationWithDefaults(
   repo: Repo,
   type: Operation['type'],
   dateIso: string,
+  fs?: FileStore,
 ): Promise<number> {
   const id = await repo.createOperation(type, dateIso);
   try {
-    const [userName, scopeRaw] = await Promise.all([
+    const [userName, scopeRaw, defaultSig] = await Promise.all([
       repo.getSetting('user_name'),
       repo.getSetting('default_origin_scope'),
+      repo.getSetting(DEFAULT_CLERK_SIGNATURE_KEY),
     ]);
     const patch: Parameters<Repo['updateOperationFields']>[1] = {};
     if (userName && userName.trim()) patch.clerkName = userName.trim();
+    const sigPath = (defaultSig ?? '').trim();
+    if (sigPath && sigPath === DEFAULT_CLERK_SIGNATURE_PATH && (!fs || (await fs.exists(sigPath)))) {
+      patch.signatures = { ...(patch.signatures ?? {}), clerk: sigPath };
+    }
     if (type !== 'manifest') {
       const scope = (scopeRaw ?? 'all').trim();
       if (scope && scope !== 'all') {
@@ -550,6 +579,7 @@ export async function deleteDraftOperation(repo: Repo, fs: FileStore, opId: numb
   const deleted = await repo.deleteDraftOperation(opId);
   if (!deleted) throw new Error('Não foi possível excluir o rascunho.');
   for (const p of paths) {
+    if (p === DEFAULT_CLERK_SIGNATURE_PATH) continue;
     try {
       await fs.remove(p);
     } catch {
