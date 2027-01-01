@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Keyboard,
   KeyboardAvoidingView,
   PanResponder,
   Platform,
@@ -40,6 +41,8 @@ import {
 import { duplicateKey, requesterDisplay, totalValue } from '../core/validation';
 import { formatMoneyBr, formatNumberBr, isoToBr, parseMoney, parseQuantity } from '../core/format';
 import { normalizeText } from '../core/text';
+import { matchCostCenters, resolveCostCenterValue } from '../core/costCenter';
+import { saveDraftArchive } from '../services/docArchive';
 import {
   ValidationError,
   cancelOperation,
@@ -350,6 +353,7 @@ export function DocumentScreen({ navigation, route }: Props) {
         .then(async () => {
           try {
             await repo.saveDraft(next);
+            await saveDraftArchive(fs, next, new Date().toISOString());
           } catch {
             notify('Não foi possível salvar. Tente de novo.', 'error');
           }
@@ -359,7 +363,7 @@ export function DocumentScreen({ navigation, route }: Props) {
           if (pendingRef.current === 0) setSaving(false);
         });
     },
-    [applyOp, notify, repo],
+    [applyOp, fs, notify, repo],
   );
 
   /* ------------------------------ stock ------------------------------ */
@@ -596,6 +600,18 @@ export function DocumentScreen({ navigation, route }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sel?.row, sel?.col]);
 
+  useEffect(() => {
+    const sub = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      () => {
+        setTimeout(() => {
+          if (selRef.current) scrollToCell(selRef.current);
+        }, 150);
+      },
+    );
+    return () => sub.remove();
+  }, [scrollToCell]);
+
   /* ------------------------------ editing flow ------------------------------ */
 
   const autofillByCode = useCallback(
@@ -781,7 +797,7 @@ export function DocumentScreen({ navigation, route }: Props) {
       } else if (col === 'unit') {
         item.unit = raw;
       } else if (col === 'costCenter') {
-        item.costCenter = raw;
+        item.costCenter = resolveCostCenterValue(costCenters, raw);
       } else if (col === 'application') {
         item.application = raw;
       }
@@ -813,7 +829,7 @@ export function DocumentScreen({ navigation, route }: Props) {
       }
       afterMove(nextItems, idx, col, move);
     },
-    [afterMove, autofillByCode, newItemBase, notify, persist, refreshStockFor, setSel],
+    [afterMove, autofillByCode, costCenters, newItemBase, notify, persist, refreshStockFor, setSel],
   );
 
   const pickStockResult = useCallback(
@@ -888,7 +904,7 @@ export function DocumentScreen({ navigation, route }: Props) {
   const applyCostCenterAll = () => {
     const op0 = opRef.current;
     if (!op0 || op0.status !== 'draft') return;
-    const value = editText.trim();
+    const value = resolveCostCenterValue(costCenters, editText);
     let count = 0;
     const list = op0.items.map((it) => {
       if (isBlankItem(it)) return it;
@@ -1330,27 +1346,16 @@ export function DocumentScreen({ navigation, route }: Props) {
     const col = sel.col;
     const q = editText.trim();
     if (col === 'costCenter') {
-      if (!q) {
-        setSuggestions([]);
-        return;
-      }
-      const norm = normalizeText(q);
-      const list = costCenters
-        .filter((c) => {
-          const code = normalizeText(c.code || c.name);
-          const desc = normalizeText(c.description || '');
-          return code.includes(norm) || desc.includes(norm);
-        })
-        .slice(0, 6)
-        .map<EditBarSuggestion>((c) => ({
-          key: `cc-${c.id}`,
-          title: c.description ? `${c.code} · ${c.description}` : c.code,
-          subtitle: c.siteName,
-          onPress: () => {
-            setSuggestions([]);
-            void commitEdit(c.code, 'next');
-          },
-        }));
+      const matches = matchCostCenters(costCenters, editText, 12);
+      const list = matches.map<EditBarSuggestion>((c) => ({
+        key: `cc-${c.id}`,
+        title: c.description ? `${c.code} · ${c.description}` : c.code,
+        subtitle: c.siteName,
+        onPress: () => {
+          setSuggestions([]);
+          void commitEdit(c.code || c.name, 'next');
+        },
+      }));
       setSuggestions(list);
       return;
     }
@@ -1647,6 +1652,27 @@ export function DocumentScreen({ navigation, route }: Props) {
     );
   };
 
+  const submitEdit = () => {
+    if (suggestions.length > 0) {
+      suggestions[0].onPress();
+      return;
+    }
+    void commitEdit(editText, 'next');
+  };
+
+  const okEdit = () => {
+    if (suggestions.length > 0) {
+      suggestions[0].onPress();
+      return;
+    }
+    void commitEdit(editText, 'close');
+  };
+
+  const keyboardTypeFor = (
+    col: DocumentColumnKey,
+  ): 'number-pad' | 'decimal-pad' | 'default' =>
+    col === 'code' ? 'number-pad' : col === 'quantity' || col === 'unitPrice' ? 'decimal-pad' : 'default';
+
   const statusInfo: { tone: 'error' | 'warn' | 'ok' | 'info'; text: string; icon: IconName } = (() => {
     const whName = (id: number | null) =>
       id === null ? '' : warehouses.find((w) => w.id === id)?.name ?? '';
@@ -1843,7 +1869,7 @@ export function DocumentScreen({ navigation, route }: Props) {
 
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior="padding"
         {...panResponder.panHandlers}
       >
         <ScrollView
@@ -2093,10 +2119,11 @@ export function DocumentScreen({ navigation, route }: Props) {
             label={editLabel}
             value={editText}
             onChangeText={setEditText}
-            numeric={sel.col === 'quantity' || sel.col === 'unitPrice'}
+            keyboardType={keyboardTypeFor(sel.col)}
             onPrev={() => void commitEdit(editText, 'prev')}
             onNext={() => void commitEdit(editText, 'next')}
-            onOk={() => void commitEdit(editText, 'close')}
+            onOk={okEdit}
+            onSubmit={submitEdit}
             onConsult={() => setSheet({ kind: 'stock', initialQuery: editText.trim() })}
             suggestions={suggestions}
             inputKey={`in-${sel.row}-${sel.col}-${editKeyRef.current}`}

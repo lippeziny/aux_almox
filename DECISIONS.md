@@ -186,3 +186,10 @@ Registro das decisões tomadas durante a construção, incluindo as opções pad
 - `jszip` removido de `package.json` e `package-lock.json` (o projeto usa `fflate`).
 - Novos testes em `tests/fase14.test.ts`: layout/numeração/migração v5, etiqueta `{numero_documento}`, semáforo e Verificar, ordenação/filtros do histórico, agrupamento da consulta de estoque e aplicação dos valores padrão.
 - Suíte completa (`npx tsx --test tests/*.test.ts`) com 59 testes passando e `npx tsc --noEmit` sem erros. O APK de teste continua dependendo da CI (sem projeto Android nativo/SDK neste ambiente).
+
+### Ajustes pós-entrega (teclado, centros de custo, arquivo)
+- `KeyboardAvoidingView` com `behavior="padding"` também no Android (edge-to-edge não redimensiona a janela); ao abrir o teclado, a tabela rola até a célula selecionada.
+- Teclado numérico: `code` usa `number-pad`; `quantity` e `unitPrice` usam `decimal-pad`.
+- Centro de custo: ao focar a célula já aparece a lista do setup (até 12, rolável); digitar filtra por código ou nome com o melhor match no topo (código exato > prefixo > trecho > nome); Enter/OK escolhe a primeira sugestão; a coluna grava/sempre mostra o código (`resolveCostCenterValue` converte nome exato para o código; texto livre é preservado). "Aplicar a todas as linhas" também resolve nome → código.
+- Enter/OK na barra de edição: com sugestões visíveis, escolhem a primeira; sem sugestões, Enter avança e OK fecha.
+- Pasta do app: `documentos/` na raiz do armazenamento privado, com `documentos/rascunhos/` (snapshot JSON a cada salvamento de rascunho) e `documentos/realizadas/` (cópia do xlsx ao finalizar). Nome padrão `tipo_assunto_id_data.ext` (`baixa|transferencia|romaneio`), assunto = slug do solicitante/obra, senão destino, primeiro item, depósito de origem, senão `documento`. Ao finalizar/excluir/estornar, a cópia de rascunho é limpa; assunto alterado apaga a cópia antiga do mesmo id. Código em `src/core/costCenter.ts`, `src/core/text.ts` (`slugify`) e `src/services/docArchive.ts`; testes em `tests/ajustes.test.ts`.

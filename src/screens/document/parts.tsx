@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Image,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type KeyboardTypeOptions,
+} from 'react-native';
 import { BigButton, Chip, DateField, Field } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { colors, mono, radius, space } from '../../theme';
@@ -473,10 +483,11 @@ export function EditBar({
   label,
   value,
   onChangeText,
-  numeric,
+  keyboardType,
   onPrev,
   onNext,
   onOk,
+  onSubmit,
   onConsult,
   suggestions,
   inputKey,
@@ -487,10 +498,11 @@ export function EditBar({
   label: string;
   value: string;
   onChangeText: (t: string) => void;
-  numeric: boolean;
+  keyboardType?: KeyboardTypeOptions;
   onPrev: () => void;
   onNext: () => void;
   onOk: () => void;
+  onSubmit?: () => void;
   onConsult: () => void;
   suggestions: EditBarSuggestion[];
   inputKey: string;
@@ -545,10 +557,10 @@ export function EditBar({
         autoFocus
         autoCorrect={false}
         autoCapitalize="characters"
-        keyboardType={numeric ? 'decimal-pad' : 'default'}
+        keyboardType={keyboardType ?? 'default'}
         returnKeyType="next"
         blurOnSubmit={false}
-        onSubmitEditing={onNext}
+        onSubmitEditing={onSubmit ?? onNext}
         placeholder="Digite…"
         placeholderTextColor={colors.muted}
         selectTextOnFocus

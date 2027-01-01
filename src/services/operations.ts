@@ -2,6 +2,7 @@ import { buildFileName, pad2, roundTo } from '../core/format';
 import { documentNumberYear, formatDocumentNumber } from '../core/documentLayout';
 import { buildUpdatedStockWorkbook, exportStockFileName } from '../core/exportStock';
 import { normalizeText } from '../core/text';
+import { archiveFinalizedCopy, removeDoneArchive, removeDraftArchive } from './docArchive';
 import { planApply, planRevert, toStockChanges, type PlannedSet } from '../core/stock';
 import { isBlankItem, nameFields, normalizedRequesterMode, requesterDisplay, validateForFinalize } from '../core/validation';
 import {
@@ -346,6 +347,7 @@ export async function finalizeOperation(repo: Repo, fs: FileStore, opId: number,
     await repo.saveDraft(op);
   }
   const updated = (await repo.getOperation(opId))!;
+  await archiveFinalizedCopy(fs, updated, filePath);
   return { operation: updated, filePath, fileName, pages };
 }
 
@@ -421,7 +423,10 @@ export async function cancelOperation(
   } else {
     await repo.updateOperationFields(opId, { status: 'cancelled', updatedAt: timestamp });
   }
-  return { operation: (await repo.getOperation(opId))!, warnings };
+  const cancelled = (await repo.getOperation(opId))!;
+  await removeDraftArchive(fs, cancelled);
+  await removeDoneArchive(fs, cancelled);
+  return { operation: cancelled, warnings };
 }
 
 export async function saveOperationSignature(
@@ -551,6 +556,7 @@ export async function deleteDraftOperation(repo: Repo, fs: FileStore, opId: numb
       // arquivo já ausente
     }
   }
+  await removeDraftArchive(fs, op);
 }
 
 export async function generateStockExport(

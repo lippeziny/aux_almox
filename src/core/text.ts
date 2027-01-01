@@ -20,3 +20,11 @@ export function escapeLike(term: string): string {
 export function normalizeCode(input: string): string {
   return (input ?? '').trim();
 }
+
+export function slugify(input: string, maxLen = 40): string {
+  const slug = normalizeText(input)
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const cut = slug.slice(0, maxLen).replace(/-+$/g, '');
+  return cut;
+}
