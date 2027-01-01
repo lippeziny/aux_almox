@@ -213,7 +213,7 @@ jobs:
           name: Almoxarife v${{ env.APP_VERSION }}
           prerelease: false
           make_latest: true
-          files: dist/almoxarife-v${{ env.APP_VERSION }}.apk
+          files: dist/almoxarife-v${{ env.APP_VERSION }}*.apk
           fail_on_unmatched_files: true
           body: |
             APK Android do Almoxarife (`${{ steps.signing.outputs.mode }}` signed).
