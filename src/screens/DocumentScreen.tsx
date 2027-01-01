@@ -297,6 +297,37 @@ export function DocumentScreen({ navigation, route }: Props) {
   }, []);
   const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
 
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponderCapture: (e) => e.nativeEvent.touches.length >= 2,
+        onMoveShouldSetPanResponderCapture: (e) => e.nativeEvent.touches.length >= 2,
+        onPanResponderGrant: (e) => {
+          const t = e.nativeEvent.touches;
+          if (t.length >= 2) {
+            const d = Math.hypot(t[0].pageX - t[1].pageX, t[0].pageY - t[1].pageY);
+            pinchRef.current = { dist: Math.max(1, d), zoom: zoomRef.current };
+          }
+        },
+        onPanResponderMove: (e) => {
+          const t = e.nativeEvent.touches;
+          if (t.length >= 2 && pinchRef.current) {
+            const d = Math.hypot(t[0].pageX - t[1].pageX, t[0].pageY - t[1].pageY);
+            setZoom(pinchRef.current.zoom * (d / pinchRef.current.dist));
+          }
+        },
+        onPanResponderRelease: () => {
+          pinchRef.current = null;
+        },
+        onPanResponderTerminate: () => {
+          pinchRef.current = null;
+        },
+        onPanResponderTerminationRequest: () => false,
+      }),
+    [setZoom],
+  );
+
+
   /* ------------------------------ refs / scroll ------------------------------ */
 
   const vScrollRef = useRef<ScrollViewInstance>(null);
@@ -1615,36 +1646,6 @@ export function DocumentScreen({ navigation, route }: Props) {
       </Pressable>
     );
   };
-
-  const panResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponderCapture: (e) => e.nativeEvent.touches.length >= 2,
-        onMoveShouldSetPanResponderCapture: (e) => e.nativeEvent.touches.length >= 2,
-        onPanResponderGrant: (e) => {
-          const t = e.nativeEvent.touches;
-          if (t.length >= 2) {
-            const d = Math.hypot(t[0].pageX - t[1].pageX, t[0].pageY - t[1].pageY);
-            pinchRef.current = { dist: Math.max(1, d), zoom: zoomRef.current };
-          }
-        },
-        onPanResponderMove: (e) => {
-          const t = e.nativeEvent.touches;
-          if (t.length >= 2 && pinchRef.current) {
-            const d = Math.hypot(t[0].pageX - t[1].pageX, t[0].pageY - t[1].pageY);
-            setZoom(pinchRef.current.zoom * (d / pinchRef.current.dist));
-          }
-        },
-        onPanResponderRelease: () => {
-          pinchRef.current = null;
-        },
-        onPanResponderTerminate: () => {
-          pinchRef.current = null;
-        },
-        onPanResponderTerminationRequest: () => false,
-      }),
-    [setZoom],
-  );
 
   const statusInfo: { tone: 'error' | 'warn' | 'ok' | 'info'; text: string; icon: IconName } = (() => {
     const whName = (id: number | null) =>
