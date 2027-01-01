@@ -22,7 +22,13 @@ export function SitesScreen({ navigation }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [shareMsg, setShareMsg] = useState<string | null>(null);
 
-  const [siteDialog, setSiteDialog] = useState<{ site: Site | 'new' | null; name: string; error: string | null }>({ site: null, name: '', error: null });
+  const [siteDialog, setSiteDialog] = useState<{
+    site: Site | 'new' | null;
+    name: string;
+    ccCode: string;
+    ccDescription: string;
+    error: string | null;
+  }>({ site: null, name: '', ccCode: '', ccDescription: '', error: null });
   const [removeSite, setRemoveSite] = useState<Site | null>(null);
 
   const [ccDialog, setCcDialog] = useState<{ siteId: number; cc: CostCenter | null; code: string; description: string; error: string | null } | null>(null);
@@ -51,7 +57,7 @@ export function SitesScreen({ navigation }: Props) {
     try {
       if (d.site === 'new') await repo.addSite(name);
       else await repo.renameSite(d.site.id, name);
-      setSiteDialog({ site: null, name: '', error: null });
+      setSiteDialog({ site: null, name: '', ccCode: '', ccDescription: '', error: null });
       await load();
     } catch (err) {
       setSiteDialog({ ...d, error: err instanceof Error ? err.message : String(err) });
@@ -194,7 +200,7 @@ export function SitesScreen({ navigation }: Props) {
           icon="plus"
           rightIcon={null}
           variant="primary"
-          onPress={() => setSiteDialog({ site: 'new', name: '', error: null })}
+          onPress={() => setSiteDialog({ site: 'new', name: '', ccCode: '', ccDescription: '', error: null })}
           style={styles.topBtn}
           testID="add-site"
         />
@@ -219,7 +225,7 @@ export function SitesScreen({ navigation }: Props) {
                     icon="edit"
                     rightIcon={null}
                     variant="secondary"
-                    onPress={() => setSiteDialog({ site, name: site.name, error: null })}
+                    onPress={() => setSiteDialog({ site, name: site.name, ccCode: '', ccDescription: '', error: null })}
                     style={styles.action}
                   />
                   <BigButton
@@ -332,7 +338,7 @@ export function SitesScreen({ navigation }: Props) {
         confirmLabel={busy ? 'Salvando…' : 'Salvar'}
         cancelLabel="Cancelar"
         onConfirm={() => void saveSite()}
-        onCancel={() => { if (!busy) setSiteDialog({ site: null, name: '', error: null }); }}
+        onCancel={() => { if (!busy) setSiteDialog({ site: null, name: '', ccCode: '', ccDescription: '', error: null }); }}
       >
         <Field
           label="Nome da obra"

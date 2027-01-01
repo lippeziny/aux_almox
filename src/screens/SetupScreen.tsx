@@ -61,7 +61,10 @@ export function SetupScreen({ navigation, route }: Props) {
   const [warehouseError, setWarehouseError] = useState<string | null>(null);
 
   const [sites, setSites] = useState<Site[]>([]);
+  const [costCenters, setCostCenters] = useState<{ id: number; siteId: number | null; code: string; description: string }[]>([]);
   const [newSite, setNewSite] = useState('');
+  const [newSiteCc, setNewSiteCc] = useState('');
+  const [newSiteCcDesc, setNewSiteCcDesc] = useState('');
   const [siteError, setSiteError] = useState<string | null>(null);
 
   const [sapLog, setSapLog] = useState<ImportLog | null>(null);
@@ -88,6 +91,7 @@ export function SetupScreen({ navigation, route }: Props) {
       stockTotal,
       sap,
       siteList,
+      ccList,
       sigPath,
       hasSig,
       hasManifest,
@@ -101,6 +105,7 @@ export function SetupScreen({ navigation, route }: Props) {
       repo.countStockItems(),
       repo.lastImport('sap'),
       repo.listSites(),
+      repo.listCostCenters(),
       repo.getSetting(DEFAULT_CLERK_SIGNATURE_KEY),
       fs.exists(DEFAULT_CLERK_SIGNATURE_PATH),
       fs.exists(TEMPLATE_FILES.manifest),
@@ -117,6 +122,7 @@ export function SetupScreen({ navigation, route }: Props) {
     setStockCount(stockTotal);
     setSapLog(sap);
     setSites(siteList);
+    setCostCenters(ccList);
     setSigExists(hasSig && (sigPath ?? '') === DEFAULT_CLERK_SIGNATURE_PATH);
     setTemplatesReady({ manifest: hasManifest, requisition: hasRequisition });
     setLoaded(true);
@@ -206,15 +212,26 @@ export function SetupScreen({ navigation, route }: Props) {
 
   const addSite = async () => {
     const name = newSite.trim();
+    const cc = newSiteCc.trim();
+    const ccDesc = newSiteCcDesc.trim();
     if (!name) {
       setSiteError('Informe o nome da obra.');
       return;
     }
+    if (!cc) {
+      setSiteError('Toda obra tem um centro de custo. Informe o código do centro de custo.');
+      return;
+    }
     try {
-      await repo.addSite(name);
+      const site = await repo.addSite(name);
+      await repo.addCostCenterFull({ siteId: site.id, code: cc, description: ccDesc });
       setNewSite('');
+      setNewSiteCc('');
+      setNewSiteCcDesc('');
       setSiteError(null);
-      setSites(await repo.listSites());
+      const [siteList, ccList] = await Promise.all([repo.listSites(), repo.listCostCenters()]);
+      setSites(siteList);
+      setCostCenters(ccList);
     } catch (err) {
       setSiteError(err instanceof Error ? err.message : String(err));
     }
@@ -581,25 +598,49 @@ export function SetupScreen({ navigation, route }: Props) {
           <>
             <Card style={styles.card}>
               <Text style={styles.bodyText}>
-                Opcional. Cadastre obras para agrupar centros de custo e depósitos. Você pode fazer isso depois em
-                Obras, centros de custo e depósitos.
+                Opcional. Toda obra tem um centro de custo. Cadastre a obra junto com o código do centro de custo (o
+                centro de custo também pode servir para outras coisas). Você pode completar depois em Obras, centros de
+                custo e depósitos.
               </Text>
               <Field
-                label="Nova obra"
+                label="Nome da obra"
                 value={newSite}
                 onChangeText={(t) => {
                   setNewSite(t);
                   setSiteError(null);
                 }}
-                error={siteError}
                 placeholder="Ex.: Obra Norte, Planta 2"
                 autoCapitalize="words"
-                returnKeyType="done"
-                onSubmitEditing={() => void addSite()}
+                returnKeyType="next"
                 testID="setup-new-site"
               />
+              <Field
+                label="Código do centro de custo da obra"
+                value={newSiteCc}
+                onChangeText={(t) => {
+                  setNewSiteCc(t);
+                  setSiteError(null);
+                }}
+                placeholder="Ex.: CC-001"
+                autoCapitalize="characters"
+                returnKeyType="next"
+                testID="setup-new-site-cc"
+              />
+              <Field
+                label="Descrição do centro de custo (opcional)"
+                value={newSiteCcDesc}
+                onChangeText={(t) => {
+                  setNewSiteCcDesc(t);
+                  setSiteError(null);
+                }}
+                error={siteError}
+                placeholder="Ex.: Manutenção, Obra Norte"
+                returnKeyType="done"
+                onSubmitEditing={() => void addSite()}
+                testID="setup-new-site-cc-desc"
+              />
               <BigButton
-                label="Adicionar obra"
+                label="Adicionar obra com centro de custo"
                 variant="secondary"
                 icon="plus"
                 rightIcon={null}
@@ -611,16 +652,24 @@ export function SetupScreen({ navigation, route }: Props) {
             {sites.length > 0 ? (
               <Card style={styles.card}>
                 <Text style={styles.cardTitle}>Obras cadastradas</Text>
-                {sites.map((s) => (
-                  <Text key={s.id} style={styles.listLine}>
-                    • {s.name}
-                  </Text>
-                ))}
+                {sites.map((s) => {
+                  const ccs = costCenters.filter((c) => c.siteId === s.id);
+                  return (
+                    <View key={s.id} style={styles.siteRow}>
+                      <Text style={styles.listLine}>• {s.name}</Text>
+                      {ccs.length > 0 ? (
+                        <Text style={styles.siteCc}>{ccs.map((c) => c.code + (c.description ? ` — ${c.description}` : '')).join(', ')}</Text>
+                      ) : (
+                        <Text style={styles.siteCcWarn}>Sem centro de custo. Abra Obras e centros de custo para cadastrar.</Text>
+                      )}
+                    </View>
+                  );
+                })}
               </Card>
             ) : null}
             <BigButton
               label="Abrir Obras e centros de custo"
-              sublabel="Cadastrar centros de custo e ligar depósitos"
+              sublabel="Cadastrar mais centros de custo e ligar depósitos"
               variant="secondary"
               icon="doc"
               onPress={() => leaveTo(() => navigation.navigate('Sites'))}
@@ -930,6 +979,9 @@ const styles = StyleSheet.create({
   issueText: { fontSize: 18, color: colors.dangerDark, lineHeight: 25, fontWeight: '700' },
   chipRow: { gap: space.sm, paddingVertical: space.xs, paddingRight: space.sm, marginTop: space.sm },
   listLine: { fontSize: 19, color: colors.ink, lineHeight: 28, marginTop: 4 },
+  siteRow: { marginTop: 4 },
+  siteCc: { fontSize: 17, color: colors.primary, lineHeight: 24, marginLeft: 14, marginTop: 2, fontWeight: '700' },
+  siteCcWarn: { fontSize: 17, color: colors.danger, lineHeight: 24, marginLeft: 14, marginTop: 2, fontWeight: '700' },
   tplRow: {
     flexDirection: 'row',
     alignItems: 'center',

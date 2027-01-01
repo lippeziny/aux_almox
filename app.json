@@ -28,6 +28,9 @@
     "web": {
       "favicon": "./assets/favicon.png"
     },
+    "plugins": [
+      "expo-screen-orientation"
+    ],
     "extra": {
       "buildCode": 1
     }

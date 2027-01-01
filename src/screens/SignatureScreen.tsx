@@ -1,8 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { PanResponder, Platform, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { PanResponder, Platform, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
+import * as ScreenOrientation from 'expo-screen-orientation';
+import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useRuntime } from '../services/RuntimeContext';
 import type { RootStackParamList } from '../navigation';
@@ -20,6 +22,8 @@ export function SignatureScreen({ navigation, route }: Props) {
   const isDefault = route.params.defaultSignature === true;
   const { repo, fs } = useRuntime();
   const insets = useSafeAreaInsets();
+  const { width: winW, height: winH } = useWindowDimensions();
+  const landscape = winW > winH;
 
   const [strokes, setStrokes] = useState<string[]>([]);
   const [current, setCurrent] = useState<string | null>(null);
@@ -33,8 +37,25 @@ export function SignatureScreen({ navigation, route }: Props) {
   const sizeRef = useRef({ width: 0, height: 0 });
   const svgRef = useRef<Svg>(null);
   const savingRef = useRef(false);
+  const padRef = useRef<any>(null);
+  const padRect = useRef({ x: 0, y: 0, width: 0, height: 0 });
 
   const hasInk = strokes.length > 0 || current !== null;
+
+  useFocusEffect(
+    useCallback(() => {
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
+      return () => {
+        ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+      };
+    }, []),
+  );
+
+  const measurePad = useCallback(() => {
+    padRef.current?.measureInWindow((x: number, y: number, width: number, height: number) => {
+      if (width > 0 && height > 0) padRect.current = { x, y, width, height };
+    });
+  }, []);
 
   function clampPoint(x: number, y: number) {
     const { width, height } = sizeRef.current;
@@ -42,6 +63,15 @@ export function SignatureScreen({ navigation, route }: Props) {
       x: Math.max(0, Math.min(Math.max(0, width - 1), x)),
       y: Math.max(0, Math.min(Math.max(0, height - 1), y)),
     };
+  }
+
+  function pointFromEvent(evt: { nativeEvent: { pageX?: number; pageY?: number; locationX: number; locationY: number } }) {
+    const r = padRect.current;
+    const { pageX, pageY, locationX, locationY } = evt.nativeEvent;
+    if (r.width > 0 && r.height > 0 && typeof pageX === 'number' && typeof pageY === 'number') {
+      return { x: pageX - r.x, y: pageY - r.y };
+    }
+    return { x: locationX, y: locationY };
   }
 
   function finishStroke() {
@@ -92,12 +122,12 @@ export function SignatureScreen({ navigation, route }: Props) {
         onShouldBlockNativeResponder: () => true,
         onPanResponderGrant: (evt) => {
           outsideRef.current = false;
-          const { locationX, locationY } = evt.nativeEvent;
-          handlePoint(locationX, locationY);
+          const pt = pointFromEvent(evt);
+          handlePoint(pt.x, pt.y);
         },
         onPanResponderMove: (evt) => {
-          const { locationX, locationY } = evt.nativeEvent;
-          handlePoint(locationX, locationY);
+          const pt = pointFromEvent(evt);
+          handlePoint(pt.x, pt.y);
         },
         onPanResponderRelease: () => {
           outsideRef.current = false;
@@ -175,116 +205,124 @@ export function SignatureScreen({ navigation, route }: Props) {
   return (
     <View style={styles.root}>
       <SafeAreaView style={styles.safe} edges={['top', 'left', 'right', 'bottom']}>
-        <View style={styles.headerPad}>
+        <View style={[styles.headerPad, landscape && styles.headerPadLandscape]}>
           <Header
             eyebrow="ASSINATURA"
             title={title}
-            subtitle={subtitle || 'Assine com o dedo na área abaixo'}
+            subtitle={landscape ? (subtitle || 'Assine na área ao lado em modo paisagem.') : (subtitle || 'Assine com o dedo na área abaixo (modo paisagem)')}
             onBack={cancel}
           />
         </View>
-        <View style={styles.body}>
-          <View
-            style={[
-              styles.pad,
-              Platform.OS === 'web' ? ({ touchAction: 'none', overscrollBehavior: 'none' } as any) : null,
-            ]}
-            onLayout={(e) => {
-              const next = { width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height };
-              sizeRef.current = next;
-              setSize(next);
-            }}
-            {...panResponder.panHandlers}
-            accessible
-            accessibilityLabel="Área de assinatura. Desenhe sua assinatura com o dedo."
-          >
-            <View pointerEvents="none" style={styles.guide} />
-            {size.width > 0 && size.height > 0 ? (
-              <Svg
-                ref={svgRef}
-                width={size.width}
-                height={size.height}
-                viewBox={`0 0 ${size.width} ${size.height}`}
-                pointerEvents="none"
-                style={StyleSheet.absoluteFill}
-              >
-                {strokes.map((d, i) => (
-                  <Path
-                    key={`s-${i}`}
-                    d={d}
-                    stroke={colors.ink}
-                    strokeWidth={4}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    fill="none"
-                  />
-                ))}
-                {current ? (
-                  <Path
-                    d={current}
-                    stroke={colors.ink}
-                    strokeWidth={4}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    fill="none"
-                  />
-                ) : null}
-              </Svg>
-            ) : null}
-            {!hasInk ? (
-              <View pointerEvents="none" style={styles.placeholder}>
-                <Text style={styles.placeholderText}>Assine aqui</Text>
-              </View>
+        <View style={[styles.content, landscape && styles.contentLandscape]}>
+          <View style={styles.body}>
+            <View
+              ref={padRef}
+              style={[
+                styles.pad,
+                landscape && styles.padLandscape,
+                Platform.OS === 'web' ? ({ touchAction: 'none', overscrollBehavior: 'none' } as any) : null,
+              ]}
+              onLayout={(e) => {
+                const next = { width: e.nativeEvent.layout.width, height: e.nativeEvent.layout.height };
+                sizeRef.current = next;
+                setSize(next);
+                requestAnimationFrame(measurePad);
+              }}
+              {...panResponder.panHandlers}
+              collapsable={false}
+              accessible
+              accessibilityLabel="Área de assinatura. Desenhe sua assinatura com o dedo."
+            >
+              <View pointerEvents="none" style={styles.guide} />
+              {size.width > 0 && size.height > 0 ? (
+                <Svg
+                  ref={svgRef}
+                  width={size.width}
+                  height={size.height}
+                  viewBox={`0 0 ${size.width} ${size.height}`}
+                  pointerEvents="none"
+                  style={StyleSheet.absoluteFill}
+                >
+                  {strokes.map((d, i) => (
+                    <Path
+                      key={`s-${i}`}
+                      d={d}
+                      stroke={colors.ink}
+                      strokeWidth={4}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      fill="none"
+                    />
+                  ))}
+                  {current ? (
+                    <Path
+                      d={current}
+                      stroke={colors.ink}
+                      strokeWidth={4}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      fill="none"
+                    />
+                  ) : null}
+                </Svg>
+              ) : null}
+              {!hasInk ? (
+                <View pointerEvents="none" style={styles.placeholder}>
+                  <Text style={styles.placeholderText}>Assine aqui</Text>
+                </View>
+              ) : null}
+            </View>
+            {!landscape ? (
+              <Text style={styles.tip}>
+                {isDefault
+                  ? 'A tela fica em modo paisagem para dar mais espaço. A assinatura vira padrão do almoxarife neste dispositivo.'
+                  : 'A tela fica em modo paisagem para dar mais espaço. O traço termina na borda. Toque em Concluir para gravar.'}
+              </Text>
             ) : null}
           </View>
-          <Text style={styles.tip}>
-            {isDefault
-              ? 'A assinatura fica salva como padrão do almoxarife neste dispositivo e entra nas próximas operações. Toque em Concluir para gravar.'
-              : 'O traço termina na borda e a tela não rola. Toque em Concluir para gravar a assinatura no formulário.'}
-          </Text>
-        </View>
-        <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, space.lg) }]}>
-          <BigButton
-            label="Concluir"
-            icon="check"
-            rightIcon={null}
-            variant="primary"
-            size="large"
-            disabled={!hasInk || saving}
-            loading={saving}
-            onPress={save}
-            testID="save-signature"
-          />
-          <View style={styles.footerRow}>
+          <View style={[styles.footer, landscape && styles.footerLandscape, { paddingBottom: Math.max(insets.bottom, space.md) }]}>
             <BigButton
-              label="Limpar"
-              icon="undo"
+              label="Concluir"
+              icon="check"
               rightIcon={null}
-              variant="secondary"
+              variant="primary"
+              size="large"
               disabled={!hasInk || saving}
-              onPress={clear}
-              style={styles.footerHalf}
-              testID="clear-signature"
+              loading={saving}
+              onPress={save}
+              testID="save-signature"
             />
+            <View style={styles.footerRow}>
+              <BigButton
+                label="Limpar"
+                icon="undo"
+                rightIcon={null}
+                variant="secondary"
+                disabled={!hasInk || saving}
+                onPress={clear}
+                style={styles.footerHalf}
+                testID="clear-signature"
+              />
+              <BigButton
+                label="Desfazer"
+                icon="undo"
+                rightIcon={null}
+                variant="secondary"
+                disabled={strokes.length === 0 || saving}
+                onPress={undoLast}
+                style={styles.footerHalf}
+                testID="undo-signature"
+              />
+            </View>
             <BigButton
-              label="Desfazer último traço"
-              icon="undo"
+              label="Cancelar"
               rightIcon={null}
-              variant="secondary"
-              disabled={strokes.length === 0 || saving}
-              onPress={undoLast}
-              style={styles.footerHalf}
-              testID="undo-signature"
+              variant="ghost"
+              disabled={saving}
+              onPress={cancel}
+              testID="cancel-signature"
             />
           </View>
-          <BigButton
-            label="Cancelar"
-            rightIcon={null}
-            variant="ghost"
-            disabled={saving}
-            onPress={cancel}
-            testID="cancel-signature"
-          />
         </View>
       </SafeAreaView>
       <Dialog
@@ -304,6 +342,9 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   safe: { flex: 1 },
   headerPad: { paddingHorizontal: space.xl - 4, paddingTop: space.lg },
+  headerPadLandscape: { paddingTop: space.xs },
+  content: { flex: 1 },
+  contentLandscape: { flexDirection: 'row', paddingHorizontal: space.lg, gap: space.md, paddingBottom: space.xs },
   body: { flex: 1, paddingHorizontal: space.xl - 4, paddingBottom: space.sm },
   pad: {
     flex: 1,
@@ -317,6 +358,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  padLandscape: { marginTop: space.xs, minHeight: 0 },
   guide: {
     position: 'absolute',
     left: space.xl,
@@ -335,6 +377,13 @@ const styles = StyleSheet.create({
     borderTopColor: colors.line,
     backgroundColor: colors.bg,
     gap: space.sm,
+  },
+  footerLandscape: {
+    width: 260,
+    paddingHorizontal: 0,
+    paddingTop: space.xs,
+    borderTopWidth: 0,
+    justifyContent: 'center',
   },
   footerRow: { flexDirection: 'row', gap: space.sm },
   footerHalf: { flex: 1 },
